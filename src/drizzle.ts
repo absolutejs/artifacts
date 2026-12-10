@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   customType,
   index,
@@ -9,7 +9,7 @@ import {
   timestamp,
   type PgAsyncDatabase,
 } from "drizzle-orm/pg-core";
-import { createInsertSchema, createSelectSchema } from "drizzle-typebox";
+import { createInsertSchema, createSelectSchema } from "drizzle-orm/typebox";
 import type { ArtifactStore } from "./store";
 import type {
   ArtifactEvent,
@@ -22,39 +22,39 @@ const recordJsonb = customType<{
   data: ArtifactRecord;
   driverData: unknown;
 }>({
+  codec: "jsonb",
   dataType: () => "jsonb",
   fromDriver: (value) =>
     (typeof value === "string" ? JSON.parse(value) : value) as ArtifactRecord,
-  toDriver: (value) => JSON.stringify(value),
 });
 const revisionJsonb = customType<{
   data: ArtifactRevision;
   driverData: unknown;
 }>({
+  codec: "jsonb",
   dataType: () => "jsonb",
   fromDriver: (value) =>
     (typeof value === "string" ? JSON.parse(value) : value) as ArtifactRevision,
-  toDriver: (value) => JSON.stringify(value),
 });
 const eventJsonb = customType<{
   data: ArtifactEvent;
   driverData: unknown;
 }>({
+  codec: "jsonb",
   dataType: () => "jsonb",
   fromDriver: (value) =>
     (typeof value === "string" ? JSON.parse(value) : value) as ArtifactEvent,
-  toDriver: (value) => JSON.stringify(value),
 });
 const indexingJsonb = customType<{
   data: ArtifactIndexingState;
   driverData: unknown;
 }>({
+  codec: "jsonb",
   dataType: () => "jsonb",
   fromDriver: (value) =>
     (typeof value === "string"
       ? JSON.parse(value)
       : value) as ArtifactIndexingState,
-  toDriver: (value) => JSON.stringify(value),
 });
 
 export const artifactRecords = pgTable(
@@ -316,7 +316,12 @@ export const createDrizzleArtifactStore = <DB extends AnyPgDatabase>(options: {
     const statement = options.db
       .select({
         document: artifactEvents.document,
-        processedAt: artifactEvents.processedAt,
+        // ISO text built by Postgres rather than a decoded `timestamptz`
+        // string-mode column, which drizzle-orm 1.0.0-rc.6 refuses to decode
+        // on drivers that drop the session offset (e.g. bun-sql/postgres).
+        processedAt: sql<
+          string | null
+        >`to_json(${artifactEvents.processedAt}) #>> '{}'`,
       })
       .from(artifactEvents)
       .where(conditions.length > 0 ? and(...conditions) : undefined)

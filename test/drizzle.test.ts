@@ -1,14 +1,21 @@
 import { PGlite } from "@electric-sql/pglite";
 import { describe, expect, test } from "bun:test";
-import { Type } from "@sinclair/typebox";
-import { Value } from "@sinclair/typebox/value";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { createArtifactService, defineArtifactRegistry } from "../src";
 import {
   ArtifactEventInsertSchema,
+  ArtifactEventSelectSchema,
   ArtifactIndexingStateInsertSchema,
+  ArtifactIndexingStateSelectSchema,
   ArtifactRecordInsertSchema,
+  ArtifactRecordSelectSchema,
   ArtifactRevisionInsertSchema,
+  ArtifactRevisionSelectSchema,
+  artifactRecords,
+  artifactRevisions,
   createDrizzleArtifactStore,
 } from "../src/drizzle";
 
@@ -53,7 +60,8 @@ const createFixture = async () => {
       document jsonb NOT NULL
     );
   `);
-  const store = createDrizzleArtifactStore({ db: drizzle({ client }) });
+  const db = drizzle({ client });
+  const store = createDrizzleArtifactStore({ db });
   let eventId = 0;
   let artifactId = 0;
   const service = createArtifactService({
@@ -70,7 +78,7 @@ const createFixture = async () => {
     store,
   });
 
-  return { client, service, store };
+  return { client, db, service, store };
 };
 
 describe("createDrizzleArtifactStore", () => {
@@ -90,6 +98,89 @@ describe("createDrizzleArtifactStore", () => {
         updatedAt: "2026-07-23T12:00:00.000Z",
       }),
     ).toBe(true);
+  });
+
+  test("exports TypeBox 1.x object schemas that validate real persisted rows", async () => {
+    for (const schema of [
+      ArtifactEventInsertSchema,
+      ArtifactEventSelectSchema,
+      ArtifactIndexingStateInsertSchema,
+      ArtifactIndexingStateSelectSchema,
+      ArtifactRecordInsertSchema,
+      ArtifactRecordSelectSchema,
+      ArtifactRevisionInsertSchema,
+      ArtifactRevisionSelectSchema,
+    ])
+      expect(Type.IsObject(schema)).toBe(true);
+
+    const { db, service } = await createFixture();
+    const created = await service.create("owner-1", {
+      content: { body: "Row" },
+      createdBy: "agent-1",
+      kind: "page",
+      title: "Row page",
+    });
+    const [record] = await db
+      .select()
+      .from(artifactRecords)
+      .where(eq(artifactRecords.id, created.id));
+    const [revision] = await db
+      .select()
+      .from(artifactRevisions)
+      .where(eq(artifactRevisions.artifactId, created.id));
+
+    expect(Value.Check(ArtifactRecordSelectSchema, record)).toBe(true);
+    expect(Value.Check(ArtifactRevisionSelectSchema, revision)).toBe(true);
+    expect(record?.document).toMatchObject({ content: { body: "Row" } });
+  });
+
+  test("stores artifact documents as JSON objects, not double-encoded strings", async () => {
+    const { client, service } = await createFixture();
+    const created = await service.create("owner-1", {
+      content: { body: "Encoded once" },
+      createdBy: "agent-1",
+      kind: "page",
+      title: "Encoding",
+    });
+    const tables = [
+      "artifact_records",
+      "artifact_revisions",
+      "artifact_events",
+    ];
+    for (const table of tables) {
+      const result = await client.query<{ kind: string }>(
+        `SELECT DISTINCT jsonb_typeof(document) AS kind FROM ${table}`,
+      );
+      expect(result.rows).toEqual([{ kind: "object" }]);
+    }
+    const body = await client.query<{ body: string }>(
+      "SELECT document->'content'->>'body' AS body FROM artifact_records WHERE id = $1",
+      [created.id],
+    );
+    expect(body.rows).toEqual([{ body: "Encoded once" }]);
+  });
+
+  test("reads documents written double-encoded by earlier releases", async () => {
+    const { client, service, store } = await createFixture();
+    const created = await service.create("owner-1", {
+      content: { body: "Legacy" },
+      createdBy: "agent-1",
+      kind: "page",
+      title: "Legacy",
+    });
+    await client.query(
+      "UPDATE artifact_records SET document = to_jsonb(document::text) WHERE id = $1",
+      [created.id],
+    );
+    const stored = await client.query<{ kind: string }>(
+      "SELECT jsonb_typeof(document) AS kind FROM artifact_records WHERE id = $1",
+      [created.id],
+    );
+    expect(stored.rows).toEqual([{ kind: "string" }]);
+    expect(await store.get("owner-1", created.id)).toMatchObject({
+      content: { body: "Legacy" },
+      title: "Legacy",
+    });
   });
 
   test("persists owner-fenced revisions and transactional outbox events", async () => {

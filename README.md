@@ -36,7 +36,7 @@ URLs, notifications, analytics, submissions, and product-specific rendering.
 ## Define kinds once
 
 ```ts
-import { Type } from "@sinclair/typebox";
+import { Type } from "typebox";
 import {
   createArtifactService,
   createMemoryArtifactAssetStore,

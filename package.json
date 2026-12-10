@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/artifacts",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Typed, versioned artifacts for AI products — schemas, lifecycle, storage, rendering, publishing, revisions, and agent tools without prescribing a database or host.",
   "author": "Alex Kahn",
   "license": "BUSL-1.1",
@@ -23,11 +23,11 @@
     "url": "https://github.com/absolutejs/artifacts/issues"
   },
   "scripts": {
-    "build": "rm -rf dist && bun build src/index.ts src/drizzle.ts src/manifest.ts src/rag.ts --outdir dist --root ./src --target=bun --external @absolutejs/rag --external @sinclair/typebox --external @sinclair/typebox/value --external typebox --external 'typebox/*' --external drizzle-orm --external 'drizzle-orm/*' --external drizzle-typebox && bun build src/browser.ts --outdir dist --target=browser --external docx-preview && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
+    "build": "rm -rf dist && bun build src/index.ts src/drizzle.ts src/manifest.ts src/rag.ts --outdir dist --root ./src --target=bun --external @absolutejs/rag --external typebox --external 'typebox/*' --external drizzle-orm --external 'drizzle-orm/*' && bun build src/browser.ts --outdir dist --target=browser --external docx-preview && tsc --emitDeclarationOnly --project tsconfig.json && absolute-manifest emit",
     "format": "prettier --write \"./**/*.{ts,json,md}\"",
     "release": "bun run format && bun run test && bun run build && bun publish",
     "test": "bun test",
-    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project test/types/tsconfig.json",
     "check:package": "absolute-changelog check",
     "prepublishOnly": "bun run check:package"
   },
@@ -67,14 +67,12 @@
   },
   "dependencies": {
     "@absolutejs/manifest": "^0.10.0",
-    "@sinclair/typebox": "^0.34.0",
-    "drizzle-typebox": "1.0.0-beta.14-a36c63d",
     "fflate": "^0.8.2",
     "typebox": "^1.3.16"
   },
   "peerDependencies": {
     "@absolutejs/rag": ">=0.1.1 <1",
-    "drizzle-orm": ">=1.0.0-rc.4 <2",
+    "drizzle-orm": ">=1.0.0-rc.6 <2",
     "docx-preview": "^0.3.7"
   },
   "peerDependenciesMeta": {
@@ -95,7 +93,7 @@
     "@absolutejs/sync": "2.14.0",
     "@electric-sql/pglite": "0.3.14",
     "@types/bun": "1.3.14",
-    "drizzle-orm": "1.0.0-rc.4",
+    "drizzle-orm": "1.0.0-rc.6",
     "prettier": "3.5.3",
     "typescript": "5.9.3",
     "elysia": "2.0.0-beta.6",
