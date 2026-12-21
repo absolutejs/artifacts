@@ -5,6 +5,26 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Health checks for @absolutejs/health at @absolutejs/artifacts/health: the artifact store, asset store and publisher (recorded by createArtifactService, by method), the RAG index target (recorded by createArtifactRAGIndexCoordinator), and a backlog check that reads unprocessed lifecycle events. ArtifactError never counts",
+					"symbols": [
+						"clearArtifactsHealthLog"
+					]
+				},
+				{
+					"kind": "fixed",
+					"summary": "When indexing fails and recording the failed state fails too (the same store being down), createArtifactRAGIndexCoordinator now throws the indexing error instead of the state write's",
+					"symbols": [
+						"createArtifactRAGIndexCoordinator"
+					]
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.7.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Artifact documents are written through drizzle's jsonb codec instead of a manual JSON.stringify, so bun-sql/postgres stores them as JSON objects rather than double-encoded JSON strings; rows written double-encoded by earlier releases still read correctly",
 					"symbols": [
