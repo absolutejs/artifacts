@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Health files a response the client calls invalid as \"invalid\" again: the classifier's word boundaries had been written as backspace characters, so that pattern never matched and such failures counted as generic errors"
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.7.2"
+		},
+		{
+			"changes": [
+				{
 					"kind": "added",
 					"summary": "Health checks for @absolutejs/health at @absolutejs/artifacts/health: the artifact store, asset store and publisher (recorded by createArtifactService, by method), the RAG index target (recorded by createArtifactRAGIndexCoordinator), and a backlog check that reads unprocessed lifecycle events. ArtifactError never counts",
 					"symbols": [
