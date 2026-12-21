@@ -28,6 +28,7 @@ import {
   type JsonObject,
   type StagedArtifactBatch,
 } from "./types";
+import { watchArtifactsCalls } from "./healthLog";
 
 export type ArtifactPublisher = {
   publish(
@@ -83,6 +84,16 @@ export const createArtifactService = <
 >(
   options: ArtifactServiceOptions<TDefinitions>,
 ) => {
+  /* Every call to the host's stores and publisher is recorded for health.
+   * ArtifactError is a decision (not found, a conflict), not an outage. */
+  const skip = (error: unknown) => error instanceof ArtifactError;
+  const store = watchArtifactsCalls("store", options.store, { skip });
+  const assetStore =
+    options.assetStore &&
+    watchArtifactsCalls("assets", options.assetStore, { skip });
+  const publisher =
+    options.publisher &&
+    watchArtifactsCalls("publisher", options.publisher, { skip });
   const now = () => (options.clock ?? (() => new Date()))().toISOString();
   const idFactory = options.idFactory ?? (() => crypto.randomUUID());
   const eventIdFactory = options.eventIdFactory ?? (() => crypto.randomUUID());
@@ -208,7 +219,7 @@ export const createArtifactService = <
   };
 
   const get = async (ownerId: string, artifactId: string) => {
-    const artifact = await options.store.get(ownerId, artifactId);
+    const artifact = await store.get(ownerId, artifactId);
     if (!artifact) throw new ArtifactError("not_found", "Artifact not found");
 
     return artifact;
@@ -220,7 +231,7 @@ export const createArtifactService = <
     type: ArtifactEventType,
     payload?: JsonObject,
   ) => {
-    const saved = await options.store.save(artifact, expectedRevision, [
+    const saved = await store.save(artifact, expectedRevision, [
       event(artifact, type, payload),
     ]);
     if (!saved) {
@@ -234,14 +245,14 @@ export const createArtifactService = <
   };
 
   const requireAssetTransactions = () => {
-    if (!options.assetStore?.stage) {
+    if (!assetStore?.stage) {
       throw new ArtifactError(
         "asset_transaction_unavailable",
         "The configured artifact asset store does not support atomic bundles",
       );
     }
 
-    return options.assetStore;
+    return assetStore;
   };
 
   const service = {
@@ -266,13 +277,13 @@ export const createArtifactService = <
       const current = await get(ownerId, artifactId);
       requireCapability(current, "attach");
       validateAssetInputs(current.kind, [input], current.assets.length);
-      if (!options.assetStore) {
+      if (!assetStore) {
         throw new ArtifactError(
           "asset_store_unavailable",
           "No artifact asset store is configured",
         );
       }
-      const reference = await options.assetStore.write(input, {
+      const reference = await assetStore.write(input, {
         artifact: current,
         idempotencyKey: `artifact:${current.id}:asset:${current.revision + 1}`,
       });
@@ -331,15 +342,15 @@ export const createArtifactService = <
       dryRun?: boolean;
       minimumAgeMs?: number;
     }): Promise<ArtifactGarbageCollectionResult> => {
-      if (!options.assetStore) {
+      if (!assetStore) {
         throw new ArtifactError(
           "asset_store_unavailable",
           "No artifact asset store is configured",
         );
       }
-      const referenced = new Set(await options.store.listReferencedAssetIds());
+      const referenced = new Set(await store.listReferencedAssetIds());
       const cutoff = Date.now() - (input.minimumAgeMs ?? 0);
-      const candidates = await options.assetStore.listCandidates();
+      const candidates = await assetStore.listCandidates();
       const deleted: ArtifactAssetReference[] = [];
       const retained: ArtifactAssetReference[] = [];
       for (const candidate of candidates) {
@@ -350,8 +361,7 @@ export const createArtifactService = <
           retained.push(candidate.reference);
         } else {
           deleted.push(candidate.reference);
-          if (!input.dryRun)
-            await options.assetStore.delete(candidate.reference);
+          if (!input.dryRun) await assetStore.delete(candidate.reference);
         }
       }
 
@@ -359,9 +369,7 @@ export const createArtifactService = <
     },
     create: async (ownerId: string, input: ArtifactCreateInput) => {
       const artifact = buildRecord(ownerId, input, input.assets ?? []);
-      await options.store.create(artifact, [
-        event(artifact, "artifact.created"),
-      ]);
+      await store.create(artifact, [event(artifact, "artifact.created")]);
 
       return artifact;
     },
@@ -383,7 +391,7 @@ export const createArtifactService = <
       };
       try {
         await transaction.commit();
-        await options.store.create(artifact, [
+        await store.create(artifact, [
           event(artifact, "artifact.created"),
           event(artifact, "artifact.generated", {
             assetIds: transaction.references.map((asset) => asset.id),
@@ -579,7 +587,7 @@ export const createArtifactService = <
         const failures = await rollbackTransactions();
         finish({
           archivedArtifactIds: [],
-          atomic: Boolean(options.store.createBatch),
+          atomic: Boolean(store.createBatch),
           error:
             failures.length === 0
               ? "Artifact batch validation failed"
@@ -603,11 +611,11 @@ export const createArtifactService = <
             record,
           }));
 
-          if (options.store.createBatch) {
+          if (store.createBatch) {
             try {
               for (const transaction of transactions)
                 await transaction.commit();
-              await options.store.createBatch(entries);
+              await store.createBatch(entries);
 
               return finish({
                 archivedArtifactIds: [],
@@ -643,7 +651,7 @@ export const createArtifactService = <
           try {
             for (const transaction of transactions) await transaction.commit();
             for (const [index, entry] of entries.entries()) {
-              await options.store.create(entry.record, entry.events);
+              await store.create(entry.record, entry.events);
               created.push(staged[index]!);
             }
 
@@ -692,7 +700,7 @@ export const createArtifactService = <
 
           return finish({
             archivedArtifactIds: [],
-            atomic: Boolean(options.store.createBatch),
+            atomic: Boolean(store.createBatch),
             error:
               failures.length === 0
                 ? reason
@@ -731,17 +739,13 @@ export const createArtifactService = <
     },
     get,
     getIndexingState: (ownerId: string, artifactId: string) =>
-      options.store.getIndexingState(ownerId, artifactId),
+      store.getIndexingState(ownerId, artifactId),
     getRevision: async (
       ownerId: string,
       artifactId: string,
       revision: number,
     ) => {
-      const snapshot = await options.store.getRevision(
-        ownerId,
-        artifactId,
-        revision,
-      );
+      const snapshot = await store.getRevision(ownerId, artifactId, revision);
       if (!snapshot) {
         throw new ArtifactError("not_found", "Artifact revision not found");
       }
@@ -749,12 +753,12 @@ export const createArtifactService = <
       return snapshot;
     },
     list: (ownerId: string, query?: ArtifactListQuery) =>
-      options.store.list(ownerId, query),
-    listEvents: (query?: ArtifactEventQuery) => options.store.listEvents(query),
+      store.list(ownerId, query),
+    listEvents: (query?: ArtifactEventQuery) => store.listEvents(query),
     listRevisions: (ownerId: string, artifactId: string) =>
-      options.store.listRevisions(ownerId, artifactId),
+      store.listRevisions(ownerId, artifactId),
     markEventProcessed: (eventId: string, processedAt = now()) =>
-      options.store.markEventProcessed(eventId, processedAt),
+      store.markEventProcessed(eventId, processedAt),
     markIndexing: async (
       ownerId: string,
       artifactId: string,
@@ -775,7 +779,7 @@ export const createArtifactService = <
         status: input.status,
         updatedAt: now(),
       };
-      await options.store.putIndexingState(ownerId, state, [
+      await store.putIndexingState(ownerId, state, [
         event(artifact, "artifact.indexing_changed", {
           indexingRevision: state.revision,
           indexingStatus: state.status,
@@ -791,7 +795,7 @@ export const createArtifactService = <
     ) => {
       const current = await get(ownerId, artifactId);
       requireCapability(current, "publish");
-      if (!options.publisher) {
+      if (!publisher) {
         throw new ArtifactError(
           "publisher_unavailable",
           "No artifact publisher is configured",
@@ -799,7 +803,7 @@ export const createArtifactService = <
       }
       const mode = input.mode ?? "pinned";
       const publishedRevision = current.revision;
-      const result = await options.publisher.publish(current, {
+      const result = await publisher.publish(current, {
         idempotencyKey: `artifact:${current.id}:publish:${publishedRevision}:${mode}`,
         mode,
         revision: publishedRevision,
@@ -832,7 +836,7 @@ export const createArtifactService = <
       );
       if (!asset)
         throw new ArtifactError("not_found", "Artifact asset not found");
-      if (!options.assetStore) {
+      if (!assetStore) {
         throw new ArtifactError(
           "asset_store_unavailable",
           "No artifact asset store is configured",
@@ -841,10 +845,10 @@ export const createArtifactService = <
 
       return {
         asset,
-        data: await options.assetStore.read(asset, { artifact }),
+        data: await assetStore.read(asset, { artifact }),
       };
     },
-    purgeOwner: (ownerId: string) => options.store.purgeOwner(ownerId),
+    purgeOwner: (ownerId: string) => store.purgeOwner(ownerId),
     restore: async (
       ownerId: string,
       artifactId: string,
@@ -853,11 +857,7 @@ export const createArtifactService = <
     ) => {
       const current = await get(ownerId, artifactId);
       requireCapability(current, "edit");
-      const snapshot = await options.store.getRevision(
-        ownerId,
-        artifactId,
-        revision,
-      );
+      const snapshot = await store.getRevision(ownerId, artifactId, revision);
       if (!snapshot) {
         throw new ArtifactError("not_found", "Artifact revision not found");
       }
@@ -883,13 +883,13 @@ export const createArtifactService = <
     unpublish: async (ownerId: string, artifactId: string) => {
       const current = await get(ownerId, artifactId);
       requireCapability(current, "publish");
-      if (!options.publisher) {
+      if (!publisher) {
         throw new ArtifactError(
           "publisher_unavailable",
           "No artifact publisher is configured",
         );
       }
-      await options.publisher.unpublish(current, {
+      await publisher.unpublish(current, {
         idempotencyKey: `artifact:${current.id}:unpublish:${current.revision + 1}`,
       });
 

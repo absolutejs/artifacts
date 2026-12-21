@@ -380,3 +380,26 @@ For simple generated drafts, `documentBlocksFromText(text)` recognizes blank-lin
 paragraphs, `#`/`##` headings, `-`/`*`/`•` bullets, `**bold**`, Markdown links and
 bare HTTPS URLs. This is a limited text format, not a complete Markdown renderer;
 HTML remains literal text. Layout can vary between Word-compatible applications.
+
+## Health checks
+
+`@absolutejs/artifacts/health` gives checks for `@absolutejs/health` (an
+optional peer):
+
+```ts
+import { createArtifactsHealthChecks } from "@absolutejs/artifacts/health";
+
+createArtifactsHealthChecks({ events: { store } });
+```
+
+| Check                 | Fails when                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------ |
+| `artifacts_store`     | The artifact store keeps failing, keyed by method.                                         |
+| `artifacts_assets`    | The asset store keeps failing.                                                             |
+| `artifacts_publisher` | The publisher keeps failing (degraded).                                                    |
+| `artifacts_indexing`  | The RAG index target keeps failing (degraded).                                             |
+| `artifacts_events`    | With `events`: the oldest unprocessed lifecycle event waited past `maxPendingMs` (15 min). |
+
+`createArtifactService` and `createArtifactRAGIndexCoordinator` record their
+calls themselves. `ArtifactError` (not found, a conflict) is a decision and
+never counts.

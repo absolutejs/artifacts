@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import type { RAGDocumentUploadInput } from "@absolutejs/rag";
 import type { ArtifactAssetReference, ArtifactRecord } from "./types";
+import { watchArtifactsCalls } from "./healthLog";
 
 export type ArtifactRAGAssetReader = {
   read(
@@ -134,121 +135,147 @@ export const createArtifactRAGIndexCoordinator = (options: {
   reader: ArtifactRAGAssetReader;
   service: ArtifactRAGIndexStateWriter;
   target: ArtifactRAGIndexTarget;
-}) => ({
-  index: async (artifact: ArtifactRecord) => {
-    const previous = await options.service.getIndexingState(
-      artifact.ownerId,
-      artifact.id,
-    );
-    await options.service.markIndexing(artifact.ownerId, artifact.id, {
-      documentIds: previous?.documentIds,
-      revision: artifact.revision,
-      status: "pending",
-    });
-    try {
-      if (options.failureMode === "isolate_uploads") {
-        const documentIds: string[] = [];
-        const failures: ArtifactRAGIndexFailure[] = [];
-        let indexedUploads = 0;
-        const sources = artifactUploadSources(artifact, options.reader);
-        for (const { read, ...upload } of sources) {
-          try {
-            const content = await read();
-            const indexed = await options.target.index(
-              [{ ...upload, content }],
-              { artifact },
-            );
-            documentIds.push(...indexed.documentIds);
-            indexedUploads += 1;
-          } catch (error) {
-            failures.push({
-              contentType: upload.contentType ?? "application/octet-stream",
-              error: error instanceof Error ? error.message : String(error),
-              name: upload.name ?? "unnamed upload",
-              source: upload.source ?? `artifact:${artifact.id}`,
-            });
+}) => {
+  // Index and remove calls on the RAG target are recorded for health.
+  const coordinated = {
+    ...options,
+    target: watchArtifactsCalls("indexing", options.target),
+  };
+
+  return {
+    index: async (artifact: ArtifactRecord) => {
+      const previous = await coordinated.service.getIndexingState(
+        artifact.ownerId,
+        artifact.id,
+      );
+      await coordinated.service.markIndexing(artifact.ownerId, artifact.id, {
+        documentIds: previous?.documentIds,
+        revision: artifact.revision,
+        status: "pending",
+      });
+      try {
+        if (coordinated.failureMode === "isolate_uploads") {
+          const documentIds: string[] = [];
+          const failures: ArtifactRAGIndexFailure[] = [];
+          let indexedUploads = 0;
+          const sources = artifactUploadSources(artifact, coordinated.reader);
+          for (const { read, ...upload } of sources) {
+            try {
+              const content = await read();
+              const indexed = await coordinated.target.index(
+                [{ ...upload, content }],
+                { artifact },
+              );
+              documentIds.push(...indexed.documentIds);
+              indexedUploads += 1;
+            } catch (error) {
+              failures.push({
+                contentType: upload.contentType ?? "application/octet-stream",
+                error: error instanceof Error ? error.message : String(error),
+                name: upload.name ?? "unnamed upload",
+                source: upload.source ?? `artifact:${artifact.id}`,
+              });
+            }
           }
-        }
-        const receipt: ArtifactRAGIndexReceipt = {
-          artifactId: artifact.id,
-          documentIds,
-          failures,
-          indexedUploads,
-          revision: artifact.revision,
-          status:
-            failures.length === 0
-              ? "indexed"
-              : indexedUploads > 0
-                ? "partial"
-                : "failed",
-          totalUploads: sources.length,
-        };
-        if (failures.length > 0) {
-          await options.service.markIndexing(artifact.ownerId, artifact.id, {
-            documentIds: [
-              ...new Set([...(previous?.documentIds ?? []), ...documentIds]),
-            ],
-            error: JSON.stringify({ failures, receipt }),
+          const receipt: ArtifactRAGIndexReceipt = {
+            artifactId: artifact.id,
+            documentIds,
+            failures,
+            indexedUploads,
             revision: artifact.revision,
-            status: receipt.status,
-          });
-          throw new ArtifactRAGPartialIndexError(receipt);
+            status:
+              failures.length === 0
+                ? "indexed"
+                : indexedUploads > 0
+                  ? "partial"
+                  : "failed",
+            totalUploads: sources.length,
+          };
+          if (failures.length > 0) {
+            await coordinated.service.markIndexing(
+              artifact.ownerId,
+              artifact.id,
+              {
+                documentIds: [
+                  ...new Set([
+                    ...(previous?.documentIds ?? []),
+                    ...documentIds,
+                  ]),
+                ],
+                error: JSON.stringify({ failures, receipt }),
+                revision: artifact.revision,
+                status: receipt.status,
+              },
+            );
+            throw new ArtifactRAGPartialIndexError(receipt);
+          }
+          if (previous?.documentIds.length && coordinated.target.remove) {
+            const currentIds = new Set(documentIds);
+            const obsoleteIds = previous.documentIds.filter(
+              (documentId) => !currentIds.has(documentId),
+            );
+            if (obsoleteIds.length) {
+              await coordinated.target.remove(obsoleteIds, { artifact });
+            }
+          }
+          await coordinated.service.markIndexing(
+            artifact.ownerId,
+            artifact.id,
+            {
+              documentIds,
+              revision: artifact.revision,
+              status: "indexed",
+            },
+          );
+
+          return receipt;
         }
-        if (previous?.documentIds.length && options.target.remove) {
-          const currentIds = new Set(documentIds);
+        const uploads = await artifactToRAGUploads(
+          artifact,
+          coordinated.reader,
+        );
+        const indexed = await coordinated.target.index(uploads, { artifact });
+        if (previous?.documentIds.length && coordinated.target.remove) {
+          const currentIds = new Set(indexed.documentIds);
           const obsoleteIds = previous.documentIds.filter(
             (documentId) => !currentIds.has(documentId),
           );
           if (obsoleteIds.length) {
-            await options.target.remove(obsoleteIds, { artifact });
+            await coordinated.target.remove(obsoleteIds, { artifact });
           }
         }
-        await options.service.markIndexing(artifact.ownerId, artifact.id, {
-          documentIds,
+        await coordinated.service.markIndexing(artifact.ownerId, artifact.id, {
+          documentIds: indexed.documentIds,
           revision: artifact.revision,
           status: "indexed",
         });
 
-        return receipt;
+        return {
+          artifactId: artifact.id,
+          documentIds: indexed.documentIds,
+          failures: [],
+          indexedUploads: uploads.length,
+          revision: artifact.revision,
+          status: "indexed" as const,
+          totalUploads: uploads.length,
+        };
+      } catch (error) {
+        if (error instanceof ArtifactRAGPartialIndexError) throw error;
+        /* Recording the failure can fail too (the same store being down).
+         * The indexing error is what the caller needs, not that one. */
+        await coordinated.service
+          .markIndexing(artifact.ownerId, artifact.id, {
+            documentIds: previous?.documentIds,
+            error: error instanceof Error ? error.message : String(error),
+            revision: artifact.revision,
+            status: "failed",
+          })
+          .catch(() => undefined);
+        throw error;
       }
-      const uploads = await artifactToRAGUploads(artifact, options.reader);
-      const indexed = await options.target.index(uploads, { artifact });
-      if (previous?.documentIds.length && options.target.remove) {
-        const currentIds = new Set(indexed.documentIds);
-        const obsoleteIds = previous.documentIds.filter(
-          (documentId) => !currentIds.has(documentId),
-        );
-        if (obsoleteIds.length) {
-          await options.target.remove(obsoleteIds, { artifact });
-        }
-      }
-      await options.service.markIndexing(artifact.ownerId, artifact.id, {
-        documentIds: indexed.documentIds,
-        revision: artifact.revision,
-        status: "indexed",
-      });
-
-      return {
-        artifactId: artifact.id,
-        documentIds: indexed.documentIds,
-        failures: [],
-        indexedUploads: uploads.length,
-        revision: artifact.revision,
-        status: "indexed" as const,
-        totalUploads: uploads.length,
-      };
-    } catch (error) {
-      if (error instanceof ArtifactRAGPartialIndexError) throw error;
-      await options.service.markIndexing(artifact.ownerId, artifact.id, {
-        documentIds: previous?.documentIds,
-        error: error instanceof Error ? error.message : String(error),
-        revision: artifact.revision,
-        status: "failed",
-      });
-      throw error;
-    }
-  },
-});
+    },
+  };
+};
 
 export type ArtifactRAGIndexCoordinator = ReturnType<
   typeof createArtifactRAGIndexCoordinator
