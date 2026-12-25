@@ -1,0 +1,4 @@
+{
+  "statement": "npm latest 94bc0df05b3aefcf88cc3aa552d6ea92673e756f tree b2c121e3725dcdfc145c532ff7a89c77bf07195f 1.4.2+744846f84\ned2ea8d82b3466699fc1f89263c8c27080c557cd5b1d77e52794df0ea420496b  artifacts.tgz\n7d21cd3ea2dd252bbf4a72f61859381c55b6624dcff2cf512256a914af0ed8d4  proof.json\n9a2bd97919097935e5e23c0bb2e5ef181300a5448b0fcdb3e8b445a80b8debe8  checks.log\n6bfac31fbcce7185e6add24065cfcaaa538c4c226ce350c87cf3af5ab291f8ec  public.pem\nartifacts.tgz o4a39ZxGngzwdKzPRcMSfuAAqa/wcD9A2DpYnnk60JXiof4NAExUFySwd7p0kJVr8CI3ruTTSZxz8ecrqCs7Bw==\n",
+  "signature": "bGhSU7JhiNPsNCgo/HErI/VU2L1H+3QEaX3kaHro7fV6QiPHXfWDUfPz2JubEIu1ymaBiewDB3q4/Q5Zfgb4Bw=="
+}
