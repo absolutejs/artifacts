@@ -56,15 +56,21 @@ describe("artifacts health", () => {
   });
 
   test("a failing store fails; not found and conflicts don't count", async () => {
-    const memory = createMemoryArtifactStore();
-    const service = createArtifactService({ registry, store: memory });
+    const memory = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      { registry, store: memory },
+    );
     await expect(service.get("owner", "missing")).rejects.toBeInstanceOf(
       ArtifactError,
     );
     expect((await run("artifacts_store")).status).toBe("pass");
 
     const broken: ArtifactStore = { ...memory, get: async () => down() };
-    const failing = createArtifactService({ registry, store: broken });
+    const failing = createArtifactService(
+      { synthetic: true },
+      { registry, store: broken },
+    );
     await times(3, () => failing.get("owner", "a"));
     expect(await run("artifacts_store")).toMatchObject({
       observed: { failing: ["get"] },
@@ -77,11 +83,14 @@ describe("artifacts health", () => {
       publish: async () => down(),
       unpublish: async () => undefined,
     };
-    const service = createArtifactService({
-      publisher,
-      registry,
-      store: createMemoryArtifactStore(),
-    });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        publisher,
+        registry,
+        store: createMemoryArtifactStore({ synthetic: true }),
+      },
+    );
     const artifact = await service.create("owner", {
       content: { text: "hi" },
       createdBy: "agent",
@@ -93,28 +102,34 @@ describe("artifacts health", () => {
   });
 
   test("a failing RAG target fails indexing, and its error survives a failing state write", async () => {
-    const memory = createMemoryArtifactStore();
-    const service = createArtifactService({ registry, store: memory });
+    const memory = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      { registry, store: memory },
+    );
     const artifact = await service.create("owner", {
       content: { text: "hi" },
       createdBy: "agent",
       kind: "page",
       title: "Page",
     });
-    const coordinator = createArtifactRAGIndexCoordinator({
-      reader: { read: async () => new Uint8Array() },
-      service: {
-        getIndexingState: async () => null,
-        markIndexing: async (_owner, _id, state) => {
-          if (state.status === "failed") down();
+    const coordinator = createArtifactRAGIndexCoordinator(
+      { synthetic: true },
+      {
+        reader: { read: async () => new Uint8Array() },
+        service: {
+          getIndexingState: async () => null,
+          markIndexing: async (_owner, _id, state) => {
+            if (state.status === "failed") down();
+          },
+        },
+        target: {
+          index: async () => {
+            throw new Error("vector store: 503");
+          },
         },
       },
-      target: {
-        index: async () => {
-          throw new Error("vector store: 503");
-        },
-      },
-    });
+    );
     for (let index = 0; index < 3; index += 1)
       await expect(coordinator.index(artifact)).rejects.toThrow(
         "vector store: 503",

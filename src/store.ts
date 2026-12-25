@@ -76,7 +76,11 @@ export type ArtifactStore = {
 
 const clone = <T>(value: T): T => structuredClone(value);
 
-export const createMemoryArtifactAssetStore = (): ArtifactAssetStore => {
+export const createMemoryArtifactAssetStore = (fixture: {
+  synthetic: true;
+}): ArtifactAssetStore => {
+  if (fixture?.synthetic !== true)
+    throw Error("Legacy Artifacts requires an explicit synthetic fixture");
   const bytes = new Map<string, Uint8Array>();
   const references = new Map<string, ArtifactAssetReference>();
   const idempotency = new Map<string, string>();
@@ -173,8 +177,11 @@ export const createMemoryArtifactAssetStore = (): ArtifactAssetStore => {
 };
 
 export const createMemoryArtifactStore = (
+  fixture: { synthetic: true },
   initial: ArtifactRecord[] = [],
 ): ArtifactStore => {
+  if (fixture?.synthetic !== true)
+    throw Error("Legacy Artifacts requires an explicit synthetic fixture");
   const records = new Map(initial.map((record) => [record.id, clone(record)]));
   const revisions = new Map<string, ArtifactRevision[]>();
   const events = new Map<string, ArtifactEvent>();

@@ -16,14 +16,17 @@ const encoder = new TextEncoder();
 
 describe("artifact generator batches and format validation", () => {
   test("generates and atomically commits multiple outputs with one receipt", async () => {
-    const store = createMemoryArtifactStore();
-    const service = createArtifactService({
-      assetStore: createMemoryArtifactAssetStore(),
-      batchIdFactory: () => "generated-bundle",
-      registry,
-      store,
-    });
-    const generators = createArtifactGeneratorRegistry([
+    const store = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore: createMemoryArtifactAssetStore({ synthetic: true }),
+        batchIdFactory: () => "generated-bundle",
+        registry,
+        store,
+      },
+    );
+    const generators = createArtifactGeneratorRegistry({ synthetic: true }, [
       {
         generate: async (input) => ({
           assets: [
@@ -69,13 +72,16 @@ describe("artifact generator batches and format validation", () => {
   });
 
   test("rejects malformed CSV before creating an artifact", async () => {
-    const store = createMemoryArtifactStore();
-    const service = createArtifactService({
-      assetStore: createMemoryArtifactAssetStore(),
-      registry,
-      store,
-    });
-    const generators = createArtifactGeneratorRegistry([
+    const store = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore: createMemoryArtifactAssetStore({ synthetic: true }),
+        registry,
+        store,
+      },
+    );
+    const generators = createArtifactGeneratorRegistry({ synthetic: true }, [
       {
         generate: async () => ({
           assets: [
@@ -104,13 +110,16 @@ describe("artifact generator batches and format validation", () => {
   });
 
   test("returns a rolled-back validation receipt for an invalid generated batch", async () => {
-    const store = createMemoryArtifactStore();
-    const service = createArtifactService({
-      assetStore: createMemoryArtifactAssetStore(),
-      registry,
-      store,
-    });
-    const generators = createArtifactGeneratorRegistry([
+    const store = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore: createMemoryArtifactAssetStore({ synthetic: true }),
+        registry,
+        store,
+      },
+    );
+    const generators = createArtifactGeneratorRegistry({ synthetic: true }, [
       {
         generate: async () => ({
           assets: [
