@@ -1,3 +1,36 @@
+import {
+  artifactCodec,
+  prepareArtifactImport,
+  artifactInventory,
+  artifactRecoveryTask,
+  artifactCleanupTask,
+} from "../src";
+import {
+  createAgency,
+  createMemoryAgencyResults,
+  createMemoryAgencyStore,
+  allowAllPolicy,
+  agencyPostgresSchemaSql,
+  agencyResultsSql,
+  createPostgresAgencyStore,
+  createPostgresAgencyResults,
+  createAgencyWebCryptoCodec,
+} from "@absolutejs/agency";
+import { spendSchemaSql, reviewSpendRun } from "@absolutejs/billing/spend";
+import { createProviderBudget } from "@absolutejs/billing/provider-budget";
+const legacy = (id: string, status = "draft") => ({
+  ...draft(id),
+  ownerId: "project",
+  createdBy: "author",
+  schemaVersion: 1,
+  metadata: { key: "origin" },
+  provenance: { tool: "deploy" },
+  revision: 1,
+  status,
+  createdAt: "2026-01-01",
+  updatedAt: "2026-01-02",
+  capabilities: [],
+});
 import { managedArtifactTools } from "../src";
 import { test, expect } from "bun:test";
 import { SQL } from "bun";
@@ -74,6 +107,21 @@ function options(
   tenant = randomUUID(),
 ): ManagedArtifactOptions {
   return {
+    maintenance: async () => randomUUID(),
+    authority: {
+      durable: true,
+      agentId: "agent",
+      executor: "worker",
+      scopes: ["write"],
+      agency: createAgency({
+        tenantId: tenant,
+        policyRevision: () => "v1",
+        authorize: () => true,
+        policy: allowAllPolicy(),
+        results: createMemoryAgencyResults(),
+        store: createMemoryAgencyStore(),
+      }),
+    },
     store,
     registry,
     blob,
@@ -95,6 +143,7 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
   try {
     await db.exec(artifactsDDL);
     const o = options(drizzleArtifactCatalog(drizzle({ client: db }), codec), {
+      inspectExactPin: async () => null,
       pinExact: async () => {
         throw Error();
       },
@@ -115,7 +164,14 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
     await expect(api.status()).rejects.toThrow();
     const cut = {
       ...inventory,
-      records: [{ owner: "a", history: [draft("doc")] }],
+      records: [
+        {
+          owner: "a",
+          history: [draft("doc")],
+          originals: [legacy("doc")],
+          archived: false,
+        },
+      ],
     };
     o.review = async (_, x) => x !== "offline-commit";
     await expect(api.adopt(cut)).rejects.toThrow();
@@ -134,7 +190,8 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
     await expect(api.execute(pub)).rejects.toThrow();
     expect(await api.lookup("publish")).toBeNull();
     found = true;
-    const receipt = await api.lookup("publish");
+    expect(await api.lookup("publish")).toBeNull();
+    const receipt = await api.resolve("publish", "confirm", review);
     expect(await api.execute(pub)).toEqual(receipt);
     expect(calls).toBe(1);
     await expect(
@@ -151,17 +208,11 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
       cost: { mode: "paid", run: "billing" },
     } as const;
     await expect(api.execute(gen)).rejects.toThrow();
-    const phases: string[] = [];
-    o.billing = async (_, phase) => {
-      phases.push(phase);
-      return true;
-    };
     o.adapter.submit = async (e) => ({
       receipt: e.attempt,
       drafts: [draft("new")],
     });
-    await api.execute(gen);
-    expect(phases).toEqual(["authorized", "settled"]);
+    await api.execute({ ...gen, cost: { mode: "no-cost" } });
     expect((await api.get("new")).revision).toBe(1);
     const idx = {
       action: "index",
@@ -260,6 +311,45 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
         m,
         tenant,
       );
+      const port = (sql: any) => ({
+        query: async (q: string, args: unknown[] = []) => {
+          const rows = await sql.unsafe(q, [...args]);
+          return { rows, rowCount: rows.length };
+        },
+      });
+      const client = {
+        ...port(db),
+        transaction: (fn: any) => db.begin((sql: any) => fn(port(sql))),
+      };
+      await db
+        .unsafe(
+          agencyPostgresSchemaSql() + agencyResultsSql() + spendSchemaSql(),
+        )
+        .simple();
+      const key = await crypto.subtle.generateKey(
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["encrypt", "decrypt"],
+      );
+      const ring = { activeKeyId: "k", keys: new Map([["k", key]]) };
+      o.authority.agency = createAgency({
+        tenantId: tenant,
+        policyRevision: () => "v1",
+        authorize: () => true,
+        policy: allowAllPolicy(),
+        store: createPostgresAgencyStore({ client }),
+        results: createPostgresAgencyResults({
+          client,
+          tenantId: tenant,
+          codec: createAgencyWebCryptoCodec(ring),
+        }),
+      });
+      await createProviderBudget(client, "billing_spend").configure({
+        scope: tenant,
+        period: "now",
+        maxMicros: 100,
+        maxRequests: 4,
+      });
       const api = managedArtifacts(o);
       await api.adopt(inventory);
       const file = { ...f, name: "x.txt", mediaType: "text/plain" };
@@ -269,7 +359,8 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
       } as const;
       await expect(api.execute(create)).rejects.toThrow();
       expect(lose).toBe(false);
-      const receipt = await api.lookup("create");
+      expect(await api.lookup("create")).toBeNull();
+      const receipt = await api.resolve("create", "confirm", review);
       expect(receipt?.records).toHaveLength(2);
       expect(await api.execute(create)).toEqual(receipt);
       await expect(
@@ -293,8 +384,142 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
       expect(Buffer.from(await api.bytes("doc", 3, 0)).toString()).toBe("abc");
       await api.execute({ action: "archive", id: "doc", expected: 3 });
       await api.execute({ action: "purge", id: "doc", expected: 3, review });
-      expect(await api.cleanupQueue()).toEqual([{ pin, status: "pending" }]);
-      await api.cleanup(pin, review);
+      expect(await api.cleanupQueue()).toEqual([
+        { pin, version: f.version, status: "pending" },
+      ]);
+      const release = m.release;
+      m.release = async (...args) => {
+        await release(...args);
+        throw Error("lost");
+      };
+      await expect(api.cleanup(pin, review)).rejects.toThrow();
+      const clean = artifactCleanupTask(api, {
+        tenant,
+        workspace: "workspace",
+        schedule: "release",
+        pin,
+        version: f.version,
+        review,
+        confirmed: true,
+      });
+      const cleanupSlot = {
+        tenant,
+        id: "release",
+        input: await clean.prepare({ tenant, id: "release" }),
+        signal: new AbortController().signal,
+        authorize: async () => {},
+      };
+      await expect(
+        clean.execute({ ...cleanupSlot, input: "wrong" }),
+      ).rejects.toThrow();
+      await clean.execute(cleanupSlot);
+      expect(await clean.lookup(cleanupSlot)).toBe("complete");
+      let sends = 0,
+        approvals = 0,
+        verified = false;
+      const run = randomUUID();
+      let permit;
+      o.adapter = {
+        submit: async (e, guard) => {
+          await guard();
+          await guard();
+          sends++;
+          return { receipt: e.attempt, drafts: [draft("paid")] };
+        },
+        verify: async (e, r) => e.attempt === r.receipt,
+        lookup: async () => null,
+      };
+      o.billing = {
+        policy: async (e) => ({
+          client,
+          scope: tenant,
+          period: "now",
+          maxMicros: 60,
+          maxRequests: 2,
+          authorizationId: e.attempt,
+          runId: run,
+          approve: async (a) => {
+            approvals++;
+            return {
+              maximumMicros: 20,
+              requestDigest: hash(JSON.stringify(a)),
+              enforced: true,
+            };
+          },
+          lookup: async (p) => {
+            if (approvals === 2) {
+              permit = p;
+              throw Error("lost settlement");
+            }
+            return {
+              ...p,
+              outcome: "fulfilled",
+              actualMicros: 4,
+              evidence: "lookup",
+            };
+          },
+        }),
+        prepare: async (e, step) => {
+          await step(
+            { kind: "context", route: "context", input: e.attempt },
+            async () => 42,
+          );
+        },
+        reconcile: async () => verified,
+      };
+      const cmd = {
+        action: "generate",
+        ids: ["paid"],
+        input: "request",
+        cost: { mode: "paid", run },
+      };
+      await expect(api.execute(cmd)).rejects.toThrow();
+      expect(approvals).toBe(2);
+      expect(sends).toBe(1);
+      expect((await api.pending())[0]?.captured).toBe(true);
+      const worker = managedArtifacts({
+        ...o,
+        identity: async () => ({ tenant, workspace: "workspace", actor: "op" }),
+      });
+      const target = {
+        tenant,
+        workspace: "workspace",
+        business: "generate",
+        schedule: "task",
+        attempt: (await worker.pending())[0].attempt,
+      };
+      const task = artifactRecoveryTask(worker, target);
+      const slot = {
+        tenant,
+        id: "task",
+        input: await task.prepare({ tenant, id: "task" }),
+        signal: new AbortController().signal,
+        authorize: async () => {},
+      };
+      await expect(task.execute(slot)).rejects.toThrow();
+      expect(await task.lookup(slot)).toBe("unknown");
+      await expect(
+        worker.resolve("generate", "no-effect", review),
+      ).rejects.toThrow();
+      await expect(
+        worker.resolve("generate", "confirm", review),
+      ).rejects.toThrow();
+      await reviewSpendRun(client, run, { actor: "op", ...review }, [
+        {
+          ...permit,
+          outcome: "fulfilled",
+          actualMicros: 7,
+          evidence: "provider",
+        },
+      ]);
+      verified = true;
+      await worker.resolve("generate", "confirm", review);
+      expect(await task.lookup(slot)).toBe("complete");
+      expect((await api.get("paid")).owner).toBe("a");
+      expect(sends).toBe(1);
+      expect(approvals).toBe(2);
+      expect((await api.status()).pending).toBe(0);
+
       expect((await api.status()).cleanup).toBe(0);
     } finally {
       await db.close();
@@ -303,3 +528,112 @@ test("offline adoption, sharing, immutable publication and no automatic replay",
   },
   30000,
 );
+
+test("reviewed archive, scoped reads and revision-fenced key rotation", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(artifactsDDL);
+    const generate = () =>
+      crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+        "encrypt",
+        "decrypt",
+      ]);
+    const old = await generate(),
+      next = await generate();
+    const catalog = (activeKeyId: string, keys: any) =>
+      drizzleArtifactCatalog(
+        drizzle({ client: db }),
+        artifactCodec({ activeKeyId, keys: new Map(keys) }),
+      );
+    const o = options(catalog("a", [["a", old]]), {
+      inspectExactPin: async () => null,
+      pinExact: async () => {
+        throw Error();
+      },
+    });
+    const api = managedArtifacts(o),
+      rows = [legacy("doc", "archived"), legacy("unknown")];
+    const data = await prepareArtifactImport(rows, {
+      expected: artifactInventory(rows).inventory,
+      verify: async ([row]) => (row.id === "doc" ? { owner: "a" } : null),
+      file: async () => {
+        throw Error();
+      },
+    });
+    expect(data.quarantine).toEqual(["unknown"]);
+    await api.adopt({ ...data, review });
+    expect((await api.list())[0].archived).toBe(true);
+    expect((await api.history("doc"))[0].original).toEqual(rows[0]);
+    await expect(
+      api.execute({ action: "edit", expected: 1, draft: draft("doc") }),
+    ).rejects.toThrow();
+    const { revision } = await api.inventory();
+    const rotate = managedArtifacts({
+      ...o,
+      store: catalog("b", [
+        ["a", old],
+        ["b", next],
+      ]),
+    });
+    await rotate.maintain("rotate", revision, review);
+    await expect(rotate.maintain("rotate", revision, review)).rejects.toThrow();
+    await expect(api.get("doc")).rejects.toThrow();
+    expect(
+      (
+        await managedArtifacts({
+          ...o,
+          store: catalog("b", [["b", next]]),
+        }).get("doc")
+      ).author,
+    ).toBe("author");
+  } finally {
+    await db.close();
+  }
+}, 30000);
+test("0.8 state stays offline until revision-checked adoption", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(artifactsDDL);
+    const store = drizzleArtifactCatalog(drizzle({ client: db }), codec);
+    const o = options(store, {
+      inspectExactPin: async () => null,
+      pinExact: async () => {
+        throw Error();
+      },
+    });
+    const s = await o.identity();
+    const key = hash(JSON.stringify([s.tenant, s.workspace]));
+    const old = {
+      items: [],
+      ops: [],
+      grants: [],
+      retired: ["old"],
+      cleanup: [],
+      audit: ["cutover"],
+      migration: "ready",
+    };
+    const put = (doc: unknown) =>
+      store.transaction(key, async () => ({
+        value: null,
+        next: JSON.stringify(doc),
+      }));
+    const api = managedArtifacts(o);
+    await put({ ...old, ops: [{ effect: {} }] });
+    await expect(api.status()).rejects.toThrow();
+    const first = await api.inventory();
+    await expect(
+      api.maintain("upgrade", first.revision, review),
+    ).rejects.toThrow();
+    await put(old);
+    await expect(
+      api.maintain("upgrade", first.revision, review),
+    ).rejects.toThrow();
+    await api.maintain("upgrade", (await api.inventory()).revision, review);
+    expect((await api.status()).contract).toBe(2);
+    await expect(
+      api.execute({ action: "create", drafts: [draft("old")] }),
+    ).rejects.toThrow();
+  } finally {
+    await db.close();
+  }
+}, 30000);

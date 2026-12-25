@@ -20,7 +20,7 @@ export const manifest = defineManifest()({
   integration: {
     mode: "code-first",
     description:
-      "Use managedArtifacts with a protected catalog, live permissions and managed Blob pins. Reserve legacy APIs for synthetic fixtures.",
+      "Use managedArtifacts with a protected catalog, Agency execution, live permissions, capped Billing runs and managed Blob pins. Reserve legacy APIs for synthetic fixtures.",
   },
   implements: [
     defineImplementation<never>()({
