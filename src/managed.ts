@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { check, hash, canonical, type Catalog } from "./catalog";
-import type { ArtifactRegistry, ArtifactKindDefinitions } from "./registry";
+import type { ArtifactKindDefinitions } from "./registry";
 import type { JsonValue } from "./types";
 
 export type Principal = { tenant: string; workspace: string; actor: string };
@@ -112,7 +112,10 @@ type BlobPins = {
 };
 export type ManagedArtifactOptions = {
   store: Catalog;
-  registry: ArtifactRegistry<ArtifactKindDefinitions>;
+  registry: {
+    definitions: ArtifactKindDefinitions;
+    parse(kind: string, value: unknown): unknown;
+  };
   blob: BlobPins;
   identity(): Promise<Principal>;
   authorize(
