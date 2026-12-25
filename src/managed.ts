@@ -1,3 +1,27 @@
+import type { ImportGroup } from "./host";
+import type { ArtifactRecord } from "./types";
+type ReleaseTarget = {
+  tenant: string;
+  workspace: string;
+  pin: string;
+  version: string;
+  review: Review;
+  confirmed: boolean;
+};
+type Target = {
+  tenant: string;
+  workspace: string;
+  business: string;
+  attempt: string;
+};
+import {
+  lease,
+  verifyRun,
+  paidExecution,
+  type ArtifactAuthority,
+  type AuthorityRef,
+  type PaidRoute,
+} from "./host";
 import { createHash } from "node:crypto";
 import { check, hash, canonical, type Catalog } from "./catalog";
 import type { ArtifactKindDefinitions } from "./registry";
@@ -22,6 +46,9 @@ export type Draft = {
   assets: FileRef[];
 };
 type Snapshot = Omit<Draft, "assets"> & {
+  original?: ArtifactRecord;
+  author?: string;
+  recordedAt?: number;
   revision: number;
   assets: Pinned[];
   schema: number;
@@ -61,6 +88,7 @@ export type Command =
   | { action: "index" | "unindex"; id: string; expected: number; cost: Cost }
   | { action: "purge"; id: string; expected: number; review: Review };
 export type Effect = {
+  authority: AuthorityRef;
   scope: Principal;
   key: string;
   attempt: string;
@@ -83,22 +111,35 @@ type Op = {
   request: string;
   attempt: string;
   ids: string[];
+  outcome?: Outcome;
   verified?: string;
   effect?: Effect;
   plan?: { digest: string; pins: string[] };
   result?: Receipt;
+  local?: { authority: AuthorityRef; actor: string };
   noEffect?: boolean;
 };
 type State = {
+  contract?: 3;
   migration?: "pending" | "ready";
   items: Item[];
   ops: Op[];
   audit: string[];
   grants: string[];
   retired: string[];
-  cleanup: { pin: string; status: "pending" | "started" | "released" }[];
+  cleanup: {
+    pin: string;
+    version?: string;
+    status: "pending" | "started" | "released";
+  }[];
 };
 type BlobPins = {
+  inspectExactPin(pin: string): Promise<{
+    pin: string;
+    digest: string;
+    version: string;
+    released: boolean;
+  } | null>;
   pinExact(
     pin: string,
     key: string,
@@ -111,6 +152,12 @@ type BlobPins = {
   release(pin: string, decision: "release", review: Review): Promise<void>;
 };
 export type ManagedArtifactOptions = {
+  maintenance: (
+    s: Principal,
+    action: string,
+    digest: string,
+  ) => Promise<string>;
+  authority: ArtifactAuthority;
   store: Catalog;
   registry: {
     definitions: ArtifactKindDefinitions;
@@ -141,11 +188,7 @@ export type ManagedArtifactOptions = {
     lookup(effect: Effect): Promise<Outcome | null>;
     verify(effect: Effect, outcome: Outcome): Promise<boolean>;
   };
-  billing?: (
-    effect: Effect,
-    phase: "authorized" | "settled" | "no-effect",
-    result?: Outcome,
-  ) => Promise<boolean>;
+  billing?: PaidRoute;
 };
 const digest = (v: unknown) => hash(canonical(v));
 const id = (v: unknown): v is string =>
@@ -177,7 +220,14 @@ function ids(c: Command) {
 const clone = <T>(x: T): T => JSON.parse(canonical(x));
 
 export function managedArtifacts(o: ManagedArtifactOptions) {
-  check(o.store.protected === true && typeof o.blob.pinExact === "function");
+  check(
+    o.authority?.durable === true &&
+      typeof o.authority.agency?.execute === "function" &&
+      typeof o.maintenance === "function" &&
+      o.store.protected === true &&
+      typeof o.blob.pinExact === "function" &&
+      typeof o.blob.inspectExactPin === "function",
+  );
   async function session() {
     const s = clone(await o.identity());
     exact(s, "tenant workspace actor");
@@ -211,7 +261,7 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
               retired: [],
               cleanup: [],
             };
-        check(offline || state.migration === "ready");
+        check(offline || (state.migration === "ready" && state.contract === 3));
         const value = await fn(state);
         return write ? { value, next: canonical(state) } : { value };
       });
@@ -310,7 +360,15 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
         await verifyFile(owner, d.id, pinned);
         assets.push(pinned);
       }
-      return { ...d, assets, owner, revision, schema: def.schemaVersion ?? 1 };
+      return {
+        ...d,
+        assets,
+        owner,
+        revision,
+        author: s.actor,
+        recordedAt: Date.now(),
+        schema: def.schemaVersion ?? 1,
+      };
     }
     async function inspect(i: Item, revision: number, action: string) {
       await access(action, i);
@@ -330,40 +388,72 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
       return snap;
     }
     async function live(e: Effect, action: string) {
-      check(digest(e.scope) === digest(s));
+      check(e.scope.tenant === s.tenant && e.scope.workspace === s.workspace);
+      if (e.scope.actor !== s.actor) await allow("operator-reconcile", e);
       for (const i of e.current) await access(action, i);
       await allow(action, e);
     }
-    async function charge(
-      e: Effect,
-      phase: "authorized" | "settled" | "no-effect",
-      result?: Outcome,
-    ) {
-      if ("cost" in e.command && e.command.cost.mode === "paid")
+    async function capture(e: Effect, output: Outcome) {
+      const result = clone(output);
+      check(id(result.receipt));
+      exact(
+        result,
+        e.command.action === "generate" ? "receipt drafts" : "receipt",
+      );
+      await live(e, "verify");
+      check((await o.adapter?.verify(clone(e), clone(result))) === true);
+      await tx(true, async (st) => {
+        const op = st.ops.find((x) => x.attempt === e.attempt);
         check(
-          (await o.billing?.(clone(e), phase, result && clone(result))) ===
-            true,
+          op?.effect &&
+            digest(op.effect) === digest(e) &&
+            (!op.verified || op.verified === digest(result)),
         );
+        op.outcome = result;
+        op.verified = digest(result);
+      });
+    }
+    async function agencyState(e: Effect) {
+      const { actionId, leaseId } = e.authority;
+      const a = await o.authority.agency.inspectAttempt(
+        s.tenant,
+        actionId,
+        leaseId,
+      );
+      check(
+        a.action.idempotencyKey === e.attempt &&
+          a.action.actor.userId === e.scope.actor,
+      );
+      if (a.receipt)
+        check(
+          a.receipt.executor === e.authority.executor &&
+            a.receipt.status === "succeeded" &&
+            a.receipt.resultDigest === digest({ value: e.attempt }),
+        );
+      return a;
+    }
+    async function settle(
+      e: Effect,
+      decision: "confirm" | "no-effect",
+      outcome?: Outcome,
+    ) {
+      if ("cost" in e.command && e.command.cost.mode === "paid") {
+        await verifyRun(o.billing!, e, decision);
+        check(
+          (await o.billing?.reconcile(
+            clone(e),
+            decision,
+            outcome && clone(outcome),
+          )) === true,
+        );
+      }
     }
     async function finish(e: Effect, output?: Outcome, reviewHash?: string) {
       const c = e.command;
       const result = output && clone(output);
-      if (remote(c.action)) {
-        check(result && id(result.receipt));
-        exact(result, c.action === "generate" ? "receipt drafts" : "receipt");
-        check((await o.adapter?.verify(clone(e), clone(result))) === true);
-        await live(e, "verify");
-        await tx(true, async (st) => {
-          const op = st.ops.find((x) => x.attempt === e.attempt);
-          check(
-            op?.effect &&
-              digest(op.effect) === digest(e) &&
-              (!op.verified || op.verified === digest(result)),
-          );
-          op.verified = digest(result);
-        });
-        await charge(e, "settled", result);
-      }
+      if (remote(c.action) || reviewHash) check((await agencyState(e)).receipt);
+      if (remote(c.action)) check(result);
+      if (!reviewHash) await settle(e, "confirm", result);
       const staged =
         c.action === "create"
           ? c.drafts
@@ -401,14 +491,21 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
         const op = state.ops.find((x) => x.attempt === e.attempt);
         check(op?.effect && digest(op.effect) === digest(e));
         await live(e, "commit");
+        if (remote(c.action))
+          check(op.outcome && digest(result) === op.verified);
         const i = state.items.find((x) => x.id === op.ids[0]);
         const records: Receipt["records"] = [];
         if (c.action === "create" || c.action === "generate") {
           const drafts = c.action === "create" ? c.drafts : result?.drafts;
           check(drafts && digest(drafts.map((x) => x.id)) === digest(op.ids));
           for (const d of drafts) {
-            const snapshot = await draft(d, s.actor, 1, e.attempt);
-            state.items.push({ id: d.id, owner: s.actor, history: [snapshot] });
+            const snapshot = await draft(d, e.scope.actor, 1, e.attempt);
+            snapshot.author = e.scope.actor;
+            state.items.push({
+              id: d.id,
+              owner: e.scope.actor,
+              history: [snapshot],
+            });
             records.push({ id: d.id, revision: 1 });
           }
         } else {
@@ -421,7 +518,13 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
             );
           if (c.action === "restore") {
             const old = await inspect(i, c.revision, "restore");
-            i.history.push({ ...old, revision: c.expected + 1 });
+            const { original, ...rest } = old;
+            i.history.push({
+              ...rest,
+              author: e.scope.actor,
+              recordedAt: Date.now(),
+              revision: c.expected + 1,
+            });
           }
           if (c.action === "publish")
             i.publication = { receipt: result!.receipt, route: e.route };
@@ -435,13 +538,26 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
             for (const pin of new Set(
               i.history.flatMap((h) => h.assets.map((f) => f.pin)),
             ))
-              state.cleanup.push({ pin, status: "pending" });
+              state.cleanup.push({
+                pin,
+                version: i.history
+                  .flatMap((h) => h.assets)
+                  .find((f) => f.pin === pin)!.version,
+                status: "pending",
+              });
             state.items = state.items.filter((x) => x !== i);
             state.retired.push(i.id);
           }
           records.push({ id: i.id, revision: last(i).revision });
         }
         await live(e, "finalize");
+        if (!remote(c.action) && !reviewHash)
+          await o.authority.agency.checkLease(
+            s.tenant,
+            e.authority.actionId,
+            e.authority.leaseId,
+            e.authority.executor,
+          );
         check(remote(c.action) || reviewHash || Date.now() < e.expires);
         op.result = {
           attempt: e.attempt,
@@ -449,6 +565,9 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
           records,
           ...(result ? { evidence: result.receipt } : {}),
         };
+        if (!remote(c.action))
+          op.local = { authority: e.authority, actor: e.scope.actor };
+        delete op.outcome;
         delete op.effect;
         if (reviewHash) state.audit.push(reviewHash);
         return op.result;
@@ -501,6 +620,9 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
             Number.isSafeInteger(auth.expires) &&
             auth.expires > Date.now(),
         );
+        for (const op of state.ops)
+          if (op.local && op.ids.some((x) => targets.includes(x)))
+            check(await completed(op));
         const request = digest([s, c, auth.route]);
         const prior = state.ops.filter((x) => x.key === auth.key);
         check(prior.every((x) => x.request === request));
@@ -512,6 +634,7 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
             ),
           );
           await allow("receipt", previous);
+          check(await completed(previous));
           return { receipt: previous.result };
         }
         check(!previous || previous.noEffect);
@@ -568,7 +691,14 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
           }
         }
         const attempt = digest([key, auth.key, request, auth.grant]);
+        const authority = await lease(o.authority, s, action, attempt, [
+          "write",
+          ...(remote(action) ? ["external-network"] : []),
+          ...("cost" in c && c.cost.mode === "paid" ? ["purchase"] : []),
+          ...(action === "purge" ? ["delete"] : []),
+        ]);
         const effect: Effect = {
+          authority,
           scope: s,
           grant: auth.grant,
           expires: auth.expires,
@@ -593,18 +723,76 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
       });
       if (acquired.receipt) return acquired.receipt;
       const e = acquired.effect!;
-      if (!remote(action)) return finish(e);
       const guard = async () => {
         await tx(false, async (st) => {
           check(st.ops.some((x) => x.effect && x.attempt === e.attempt));
         });
-        await charge(e, "authorized");
         await live(e, "dispatch");
+        await o.authority.agency.checkLease(
+          s.tenant,
+          e.authority.actionId,
+          e.authority.leaseId,
+          e.authority.executor,
+        );
         check(Date.now() < acquired.expires!);
       };
-      await guard();
-      const outcome = await o.adapter!.submit(clone(e), guard);
-      return finish(e, outcome);
+      let local: Receipt | undefined;
+      let outcome: Outcome | undefined;
+      await o.authority.agency.execute({
+        ...e.authority,
+        run: async () => {
+          await guard();
+          if (remote(action)) {
+            const submit = async () => {
+              await guard();
+              return clone(await o.adapter!.submit(clone(e), guard));
+            };
+            if ("cost" in c && c.cost.mode === "paid") {
+              outcome = await paidExecution(o.billing!, e, guard, submit, (x) =>
+                capture(e, x),
+              );
+            } else {
+              outcome = await submit();
+              await capture(e, outcome);
+            }
+          } else local = await finish(e);
+          return e.attempt;
+        },
+      });
+      return local ?? finish(e, outcome);
+    }
+    async function completed(op: Op, r?: Review) {
+      if (!op.local) return true;
+      const {
+        authority: { actionId, leaseId, executor },
+        actor,
+      } = op.local;
+      const a = await o.authority.agency.inspectAttempt(
+        s.tenant,
+        actionId,
+        leaseId,
+      );
+      check(
+        a.action.actor.userId === actor &&
+          a.action.idempotencyKey === op.attempt,
+      );
+      if (a.pending && r) {
+        reviewed(r);
+        await review("stopped", { op, r });
+        await review("confirm", { op, r });
+        await o.authority.agency.review(actionId, {
+          operator: s.actor,
+          leaseId,
+          decision: "confirm",
+          ...r,
+          result: op.attempt,
+        });
+        return completed(op);
+      }
+      return (
+        a.receipt?.executor === executor &&
+        a.receipt?.resultDigest === digest({ value: op.attempt })
+      );
     }
     async function pending(business: string) {
       return tx(false, async (st) => {
@@ -624,26 +812,60 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
     ) {
       const op = await pending(business),
         e = op.effect;
-      check(e && digest(e.scope) === digest(s));
+      if (op.result) {
+        reviewed(r);
+        check(decision === "confirm" && !outcome && (await completed(op, r)));
+        return op.result;
+      }
+      check(e);
+      await live(e, "reconcile");
+      const result = outcome ?? op.outcome;
       const detail = clone({
         effect: e,
         decision,
         review: r,
-        ...(outcome ? { outcome } : {}),
+        ...(result ? { outcome: result } : {}),
       });
       reviewed(r);
       await review("stopped", detail);
       await review(decision, detail);
-      if (decision === "confirm")
-        return finish(e, detail.outcome, digest(detail));
-      check(decision === "no-effect" && !outcome && !op.verified);
-      await charge(e, "no-effect");
+      check(decision === "confirm" || decision === "no-effect");
+      if (decision === "confirm") {
+        if (remote(e.command.action)) {
+          check(result);
+          if (!op.outcome) await capture(e, result);
+          else check(digest(result) === op.verified);
+        } else check(false);
+      } else check(!result && !op.verified);
+      const a = await agencyState(e);
+      if (decision === "no-effect") check(!a.receipt);
+      await settle(e, decision, result);
+      if (a.pending) {
+        await o.authority.agency.review(e.authority.actionId, {
+          operator: s.actor,
+          leaseId: e.authority.leaseId,
+          decision,
+          ...r,
+          ...(decision === "confirm" ? { result: e.attempt } : {}),
+        });
+      }
+      if (decision === "confirm") return finish(e, result, digest(detail));
+      const after = await agencyState(e);
+      check(after.unused || after.review?.decision === "no-effect");
+
       return tx(true, async (st) => {
         const x = st.ops.find((a) => a.attempt === op.attempt);
         check(x?.effect && !x.verified);
         await live(e, "resolve");
-        for (const pin of new Set(x.plan?.pins))
-          st.cleanup.push({ pin, status: "pending" });
+        for (const pin of new Set(x.plan?.pins)) {
+          const p = await o.blob.inspectExactPin(pin);
+          if (!p) {
+            await review("absent-pin", { pin, detail });
+            continue;
+          }
+          check(!p.released && p.pin === pin);
+          st.cleanup.push({ pin, version: p.version, status: "pending" });
+        }
         x.noEffect = true;
         delete x.effect;
         st.audit.push(digest(detail));
@@ -663,7 +885,12 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
         return bytes!;
       });
     }
-    async function cleanup(pin: string, r: Review, confirmed = false) {
+    async function cleanup(
+      pin: string,
+      r: Review,
+      confirmed = false,
+      guard: () => Promise<void> = async () => {},
+    ) {
       reviewed(r);
       const action = confirmed ? "confirmed-release" : "release";
       const detail = clone({ pin, review: r });
@@ -677,13 +904,22 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
               i.history.some((h) => h.assets.some((f) => f.pin === pin)),
             ),
         );
+        const pinState = await o.blob.inspectExactPin(pin);
+        check(
+          pinState &&
+            pinState.pin === pin &&
+            (!job.version || pinState.version === job.version) &&
+            pinState.released === confirmed,
+        );
         await allow(action, detail);
         job.status = confirmed ? "released" : "started";
         st.audit.push(digest([action, detail]));
       });
       if (!confirmed) {
         await allow("release", detail);
+        await guard();
         await o.blob.release(pin, "release", detail.review);
+        check((await o.blob.inspectExactPin(pin))?.released === true);
         await tx(true, async (st) => {
           const job = st.cleanup.find((x) => x.pin === pin);
           check(job?.status === "started");
@@ -693,11 +929,12 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
     }
     async function adopt(input: {
       inventory: string;
-      records: { owner: string; history: Draft[] }[];
+      records: ImportGroup[];
       quarantine: string[];
       review: Review;
     }) {
       const d = clone(input);
+      exact(d, "inventory records quarantine review");
       reviewed(d.review);
       check(hex(d.inventory) && d.quarantine.every(id));
       await review("offline-stopped", d);
@@ -727,7 +964,24 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
               !st.ops.length,
           );
           for (const row of d.records) {
-            check(id(row.owner) && row.history.length);
+            exact(
+              row,
+              "owner originals archived history" +
+                (row.publication ? " publication" : ""),
+            );
+            check(
+              id(row.owner) &&
+                typeof row.archived === "boolean" &&
+                row.history.length &&
+                row.originals.length === row.history.length,
+            );
+            const head = row.originals.at(-1)!;
+            check(
+              row.archived === (head.status === "archived") &&
+                !!row.publication === (head.status === "published"),
+            );
+            if (row.publication)
+              check(id(row.publication.route) && id(row.publication.receipt));
             const first = row.history[0]!;
             check(
               !st.retired.includes(first.id) &&
@@ -735,31 +989,280 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
             );
             const history: Snapshot[] = [];
             for (const doc of row.history) {
-              check(doc.id === first.id && doc.kind === first.kind);
+              const original = row.originals[history.length]!;
+              check(
+                doc.id === first.id &&
+                  doc.kind === first.kind &&
+                  original.id === doc.id &&
+                  original.kind === doc.kind &&
+                  original.revision === history.length + 1 &&
+                  original.title === doc.title &&
+                  original.ownerId === head.ownerId &&
+                  !!original.ownerId &&
+                  !!original.createdBy &&
+                  Number.isFinite(Date.parse(original.createdAt)) &&
+                  Date.parse(original.updatedAt) >=
+                    Date.parse(original.createdAt) &&
+                  ["draft", "archived", "published"].includes(
+                    original.status,
+                  ) &&
+                  digest(original.content) === digest(doc.content) &&
+                  original.assets.length === doc.assets.length &&
+                  original.assets.every(
+                    (f, n) =>
+                      f.checksum?.algorithm === "sha256" &&
+                      f.checksum.value === doc.assets[n]!.sha256 &&
+                      f.size === doc.assets[n]!.size &&
+                      f.name === doc.assets[n]!.name &&
+                      f.mediaType === doc.assets[n]!.mediaType,
+                  ),
+              );
+
               await review("verified-revision", {
+                original,
                 inventory: d.inventory,
                 owner: row.owner,
                 revision: history.length + 1,
                 doc,
               });
-              history.push(
-                await draft(doc, row.owner, history.length + 1, attempt),
-              );
+              history.push({
+                ...(await draft(doc, row.owner, history.length + 1, attempt)),
+                original,
+                author: original.createdBy,
+                recordedAt: Date.parse(original.updatedAt),
+              });
             }
-            st.items.push({ id: first.id, owner: row.owner, history });
+            st.items.push({
+              id: first.id,
+              owner: row.owner,
+              history,
+              archived: row.archived,
+              ...(row.publication ? { publication: row.publication } : {}),
+            });
           }
           await review("offline-commit", d);
           st.audit.push(d.inventory);
+          st.contract = 3;
           st.migration = "ready";
         },
         true,
       );
     }
+    async function maintenance<T>(
+      action: string,
+      input: unknown,
+      run: () => Promise<T>,
+    ) {
+      const data = clone(input);
+      await allow(action, data);
+      const grant = await o.maintenance(clone(s), action, digest(data));
+      check(id(grant));
+      const binding = digest([s, action, grant, data]);
+      const ref = await lease(o.authority, s, action, binding, ["write"]);
+      let result: T;
+      await o.authority.agency.execute({
+        ...ref,
+        run: async () => {
+          await allow(action, data);
+          await o.authority.agency.checkLease(
+            s.tenant,
+            ref.actionId,
+            ref.leaseId,
+            ref.executor,
+          );
+          result = await run();
+          return binding;
+        },
+      });
+      return result!;
+    }
+    async function outstanding(st: State) {
+      const rows = [];
+      for (const op of st.ops)
+        if (op.effect || (op.local && !(await completed(op))))
+          rows.push({
+            business: op.key,
+            attempt: op.attempt,
+            captured: !!op.outcome,
+            committed: !!op.result,
+          });
+      return rows;
+    }
+    async function lookup(
+      business: string,
+      target?: Target,
+      guard: () => Promise<void> = async () => {},
+    ) {
+      const op = await pending(business);
+      if (target)
+        check(
+          target.tenant === s.tenant &&
+            target.workspace === s.workspace &&
+            target.attempt === op.attempt,
+        );
+      if (op.result) return (await completed(op)) ? op.result : null;
+      const e = op.effect;
+      if (!e || !remote(e.command.action)) return null;
+      await live(e, "reconcile");
+      await guard();
+      const outcome = op.outcome ?? (await o.adapter!.lookup(clone(e)));
+      if (!outcome) return null;
+      if (!op.outcome) {
+        await guard();
+        await capture(e, outcome);
+      }
+      if (!(await agencyState(e)).receipt) return null;
+      await guard();
+      return finish(e, outcome);
+    }
     return {
+      lookup,
+      async releaseState(t: ReleaseTarget) {
+        check(t.tenant === s.tenant && t.workspace === s.workspace);
+        return tx(false, async (st) => {
+          await allow("inspect-cleanup", t);
+          const job = st.cleanup.find(
+            (x) => x.pin === t.pin && x.version === t.version,
+          );
+          check(job);
+          return job.status;
+        });
+      },
+      async releaseApproved(t: ReleaseTarget, guard: () => Promise<void>) {
+        check(t.tenant === s.tenant && t.workspace === s.workspace);
+        await maintenance("cleanup", t, async () => {
+          await guard();
+          await tx(false, async (st) =>
+            check(
+              st.cleanup.some(
+                (x) => x.pin === t.pin && x.version === t.version,
+              ),
+            ),
+          );
+          await cleanup(t.pin, t.review, t.confirmed, guard);
+        });
+      },
+      async confirmed(t: Target) {
+        check(t.tenant === s.tenant && t.workspace === s.workspace);
+        return tx(false, async (st) => {
+          await allow("receipt-status", t);
+          const op = st.ops.find(
+            (x) => x.key === t.business && x.attempt === t.attempt,
+          );
+          const ok = !!op?.result && (await completed(op));
+          await allow("receipt-status", t);
+          return ok;
+        });
+      },
+      async pending() {
+        return tx(false, async (st) => {
+          await allow("inspect-pending", s);
+          const rows = await outstanding(st);
+          await allow("inspect-pending", s);
+          return rows;
+        });
+      },
+      async list(artifact?: string) {
+        return tx(false, async (st) => {
+          await allow("list", s);
+          const rows = [];
+          for (const i of st.items) {
+            if (artifact !== undefined && artifact !== i.id) continue;
+            if (
+              i.owner !== s.actor &&
+              (await o.share(clone(s), "list", clone(i))) !== true
+            )
+              continue;
+            if ((await o.authorize(clone(s), "visible", clone(i))) !== true)
+              continue;
+            await access("list", i);
+            if (artifact === undefined)
+              rows.push({
+                id: i.id,
+                title: last(i).title,
+                revision: last(i).revision,
+                owner: i.owner,
+                archived: !!i.archived,
+                published: !!i.publication,
+                indexed: !!i.index,
+              });
+            else
+              for (const h of i.history)
+                rows.push(await inspect(i, h.revision, "history"));
+          }
+          await allow("list", s);
+          return rows;
+        });
+      },
+      async inventory() {
+        return tx(
+          false,
+          async (st) => {
+            await allow("inventory", s);
+            return {
+              revision: digest(st),
+              legacy: st.contract !== 3,
+              records: st.items.length,
+              pending: st.ops.filter((x) => x.effect).length,
+              cleanup: st.cleanup.filter((x) => x.status !== "released").length,
+            };
+          },
+          true,
+        );
+      },
+      async maintain(mode: "upgrade" | "rotate", revision: string, r: Review) {
+        r = clone(r);
+        reviewed(r);
+        check(hex(revision) && (mode === "upgrade" || mode === "rotate"));
+        return maintenance(mode, { revision, r }, () =>
+          tx(
+            true,
+            async (st) => {
+              check(st.migration === "ready" && digest(st) === revision);
+              if (mode === "upgrade") {
+                check(
+                  !st.contract &&
+                    !st.ops.some((x) => x.effect) &&
+                    st.cleanup.every((x) => x.status === "released"),
+                );
+                for (const i of st.items)
+                  for (const h of i.history) {
+                    await inspect(i, h.revision, "offline-verify");
+                    await review("verified-revision", { i, h, r });
+                  }
+                st.contract = 3;
+              } else check(st.contract === 3);
+              await review(mode, { revision, r });
+              st.audit.push(digest([s, mode, revision, r]));
+              return digest(st);
+            },
+            true,
+          ),
+        );
+      },
       execute,
-      resolve,
-      cleanup,
-      adopt,
+      resolve: async (...input: Parameters<typeof resolve>) => {
+        const args = clone(input);
+        const op = await pending(args[0]);
+        return maintenance(
+          "review-operation",
+          { args, attempt: op.attempt },
+          async () => {
+            check((await pending(args[0])).attempt === op.attempt);
+            return resolve(...args);
+          },
+        );
+      },
+      cleanup: (pin: string, r: Review, confirmed = false) => {
+        const frozen = clone(r);
+        return maintenance("cleanup", [pin, frozen, confirmed], () =>
+          cleanup(pin, frozen, confirmed),
+        );
+      },
+      adopt: (input: Parameters<typeof adopt>[0]) => {
+        const frozen = clone(input);
+        return maintenance("adopt", frozen, () => adopt(frozen));
+      },
       read,
       async uploads(effect: Effect) {
         const e = clone(effect),
@@ -802,26 +1305,20 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
           return files;
         });
       },
-      async lookup(business: string) {
-        const op = await pending(business);
-        if (op.result) return op.result;
-        const e = op.effect;
-        if (!e || !remote(e.command.action)) return null;
-        await live(e, "reconcile");
-        const outcome = await o.adapter!.lookup(clone(e));
-        return outcome ? finish(e, outcome) : null;
-      },
       async status() {
         await allow("inspect", s);
         return tx(false, async (st) => {
           await allow("inspect", s);
+          const pending = (await outstanding(st)).length;
+          await allow("inspect", s);
           return {
             package: "@absolutejs/artifacts",
             kind: "artifact-readiness",
-            contract: 1,
+            contract: 2,
+            agency: true,
             scope: key,
             observedAt: Date.now(),
-            pending: st.ops.filter((x) => x.effect).length,
+            pending,
             cleanup: st.cleanup.filter((x) => x.status !== "released").length,
             protected: true,
           };
@@ -845,6 +1342,18 @@ export function managedArtifacts(o: ManagedArtifactOptions) {
     }
   }
   return {
+    releaseState: (t: ReleaseTarget) => safe((a) => a.releaseState(clone(t))),
+    releaseApproved: (t: ReleaseTarget, guard: () => Promise<void>) =>
+      safe((a) => a.releaseApproved(clone(t), guard)),
+    inventory: () => safe((a) => a.inventory()),
+    maintain: (mode: "rotate" | "upgrade", revision: string, r: Review) =>
+      safe((a) => a.maintain(mode, revision, r)),
+    list: () => safe((a) => a.list()),
+    history: (artifact: string) => safe((a) => a.list(artifact)),
+    pending: () => safe((a) => a.pending()),
+    confirmed: (target: Target) => safe((a) => a.confirmed(target)),
+    reconcile: (target: Target, guard: () => Promise<void>) =>
+      safe((a) => a.lookup(target.business, clone(target), guard)),
     uploads: (e: Effect) => safe((a) => a.uploads(e)),
     execute: (c: Command) => safe((a) => a.execute(c)),
     get: (artifact: string, revision?: number) =>

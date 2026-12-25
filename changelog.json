@@ -6,6 +6,26 @@
 			"changes": [
 				{
 					"kind": "breaking",
+					"summary": "Require durable Agency execution, protected recovery and capped Billing runs for paid work.",
+					"symbols": [
+						"managedArtifacts",
+						"managedArtifactTools",
+						"ManagedArtifactOptions",
+						"Effect"
+					],
+					"migration": {
+						"manual": true,
+						"instruction": "Review old catalogs offline, install Agency, Blob, Billing and Queue peers and follow the 0.9 README."
+					}
+				}
+			],
+			"date": "2026-12-24",
+			"version": "0.9.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "breaking",
 					"summary": "Require protected managed artifact operations and reserve the legacy lifecycle for synthetic fixtures.",
 					"symbols": [
 						"createArtifactService",
