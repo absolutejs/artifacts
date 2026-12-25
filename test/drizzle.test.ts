@@ -61,22 +61,25 @@ const createFixture = async () => {
     );
   `);
   const db = drizzle({ client });
-  const store = createDrizzleArtifactStore({ db });
+  const store = createDrizzleArtifactStore({ synthetic: true }, { db });
   let eventId = 0;
   let artifactId = 0;
-  const service = createArtifactService({
-    clock: () => new Date("2026-07-23T12:00:00.000Z"),
-    eventIdFactory: () => `event-${++eventId}`,
-    idFactory: () => `artifact-${++artifactId}`,
-    registry: defineArtifactRegistry({
-      page: {
-        capabilities: ["archive", "edit", "preview", "publish"],
-        content: Type.Object({ body: Type.String() }),
-        label: "Page",
-      },
-    }),
-    store,
-  });
+  const service = createArtifactService(
+    { synthetic: true },
+    {
+      clock: () => new Date("2026-07-23T12:00:00.000Z"),
+      eventIdFactory: () => `event-${++eventId}`,
+      idFactory: () => `artifact-${++artifactId}`,
+      registry: defineArtifactRegistry({
+        page: {
+          capabilities: ["archive", "edit", "preview", "publish"],
+          content: Type.Object({ body: Type.String() }),
+          label: "Page",
+        },
+      }),
+      store,
+    },
+  );
 
   return { client, db, service, store };
 };

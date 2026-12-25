@@ -117,11 +117,14 @@ const artifactUploadSources = (
 
 /** Resolve revision bytes. Storage URIs remain opaque to callers. */
 export const artifactToRAGUploads = async (
+  fixture: { synthetic: true },
   artifact: ArtifactRecord,
   reader: ArtifactRAGAssetReader,
   options: ArtifactRAGUploadOptions = {},
-): Promise<RAGDocumentUploadInput[]> =>
-  Promise.all(
+): Promise<RAGDocumentUploadInput[]> => {
+  if (fixture?.synthetic !== true)
+    throw Error("Legacy Artifacts requires an explicit synthetic fixture");
+  return Promise.all(
     artifactUploadSources(artifact, reader, options).map(
       async ({ read, ...upload }) => ({
         ...upload,
@@ -129,14 +132,18 @@ export const artifactToRAGUploads = async (
       }),
     ),
   );
-
-export const createArtifactRAGIndexCoordinator = (options: {
-  failureMode?: "fail_fast" | "isolate_uploads";
-  reader: ArtifactRAGAssetReader;
-  service: ArtifactRAGIndexStateWriter;
-  target: ArtifactRAGIndexTarget;
-}) => {
-  // Index and remove calls on the RAG target are recorded for health.
+};
+export const createArtifactRAGIndexCoordinator = (
+  fixture: { synthetic: true },
+  options: {
+    failureMode?: "fail_fast" | "isolate_uploads";
+    reader: ArtifactRAGAssetReader;
+    service: ArtifactRAGIndexStateWriter;
+    target: ArtifactRAGIndexTarget;
+  },
+) => {
+  if (fixture?.synthetic !== true)
+    throw Error("Legacy Artifacts requires an explicit synthetic fixture"); // Index and remove calls on the RAG target are recorded for health.
   const coordinated = {
     ...options,
     target: watchArtifactsCalls("indexing", options.target),
@@ -231,6 +238,7 @@ export const createArtifactRAGIndexCoordinator = (options: {
           return receipt;
         }
         const uploads = await artifactToRAGUploads(
+          fixture,
           artifact,
           coordinated.reader,
         );

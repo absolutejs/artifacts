@@ -89,8 +89,11 @@ export type ArtifactBatchGenerationInput = Omit<
 };
 
 export const createArtifactGeneratorRegistry = (
+  fixture: { synthetic: true },
   initial: ArtifactGenerator[] = [],
 ) => {
+  if (fixture?.synthetic !== true)
+    throw Error("Legacy Artifacts requires an explicit synthetic fixture");
   const generators = new Map(
     initial.map((generator) => [generator.kind, generator]),
   );

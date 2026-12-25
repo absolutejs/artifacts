@@ -82,9 +82,13 @@ const mediaTypeMatches = (accepted: string, actual: string) => {
 export const createArtifactService = <
   TDefinitions extends ArtifactKindDefinitions,
 >(
+  fixture: { synthetic: true },
   options: ArtifactServiceOptions<TDefinitions>,
 ) => {
-  /* Every call to the host's stores and publisher is recorded for health.
+  if (fixture?.synthetic !== true)
+    throw Error(
+      "Legacy Artifacts requires an explicit synthetic fixture",
+    ); /* Every call to the host's stores and publisher is recorded for health.
    * ArtifactError is a decision (not found, a conflict), not an outage. */
   const skip = (error: unknown) => error instanceof ArtifactError;
   const store = watchArtifactsCalls("store", options.store, { skip });

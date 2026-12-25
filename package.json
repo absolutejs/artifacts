@@ -1,7 +1,7 @@
 {
   "name": "@absolutejs/artifacts",
-  "version": "0.7.2",
-  "description": "Typed, versioned artifacts for AI products — schemas, lifecycle, storage, rendering, publishing, revisions, and agent tools without prescribing a database or host.",
+  "version": "0.8.0",
+  "description": "Typed, versioned artifacts for AI products \u2014 schemas, lifecycle, storage, rendering, publishing, revisions, and agent tools without prescribing a database or host.",
   "author": "Alex Kahn",
   "license": "BUSL-1.1",
   "type": "module",
@@ -28,14 +28,18 @@
     "release": "bun run format && bun run test && bun run build && bun publish",
     "test": "bun test",
     "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project test/types/tsconfig.json",
-    "check:package": "absolute-changelog check",
+    "check:package": "bun run typecheck && bun run build && bun test && absolute-changelog check",
     "prepublishOnly": "bun run check:package"
   },
   "publishConfig": {
     "access": "public"
   },
   "absolutejs": {
-    "manifestContract": 2
+    "manifestContract": 2,
+    "doctorWiring": {
+      "contract": 1,
+      "evidence": "artifact-readiness"
+    }
   },
   "exports": {
     ".": {
@@ -79,7 +83,8 @@
     "@absolutejs/health": ">=0.6.0 <0.8.0",
     "@absolutejs/rag": ">=0.1.1 <1",
     "docx-preview": "^0.3.7",
-    "drizzle-orm": ">=1.0.0-rc.6 <2"
+    "drizzle-orm": ">=1.0.0-rc.6 <2",
+    "@absolutejs/blob": "^0.10.1"
   },
   "peerDependenciesMeta": {
     "@absolutejs/rag": {
@@ -107,6 +112,7 @@
     "drizzle-orm": "1.0.0-rc.6",
     "elysia": "2.0.0-beta.6",
     "prettier": "3.5.3",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "@absolutejs/blob": "0.10.1"
   }
 }

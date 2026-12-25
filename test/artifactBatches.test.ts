@@ -23,8 +23,11 @@ const item = (key: string, summary = key) => ({
 
 describe("multi-artifact batches", () => {
   test("validates every staged artifact before committing anything", async () => {
-    const store = createMemoryArtifactStore();
-    const service = createArtifactService({ registry, store });
+    const store = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      { registry, store },
+    );
     const staged = await service.stageBatch(
       "owner-1",
       { bundleId: "bundle-1", items: [item("worksheet"), item("report")] },
@@ -59,12 +62,15 @@ describe("multi-artifact batches", () => {
   });
 
   test("commits all artifacts atomically with evidence and a receipt", async () => {
-    const store = createMemoryArtifactStore();
-    const service = createArtifactService({
-      batchIdFactory: () => "bundle-1",
-      registry,
-      store,
-    });
+    const store = createMemoryArtifactStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        batchIdFactory: () => "bundle-1",
+        registry,
+        store,
+      },
+    );
     const staged = await service.stageBatch("owner-1", {
       evidence: [{ sourceId: "shared-source" }],
       items: [item("worksheet"), item("report")],
@@ -92,15 +98,18 @@ describe("multi-artifact batches", () => {
   });
 
   test("rolls staged assets back when the atomic database commit fails", async () => {
-    const base = createMemoryArtifactStore();
+    const base = createMemoryArtifactStore({ synthetic: true });
     const store: ArtifactStore = {
       ...base,
       createBatch: async () => {
         throw new Error("database unavailable");
       },
     };
-    const assetStore = createMemoryArtifactAssetStore();
-    const service = createArtifactService({ assetStore, registry, store });
+    const assetStore = createMemoryArtifactAssetStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      { assetStore, registry, store },
+    );
     const staged = await service.stageBatch("owner-1", {
       items: [
         {
@@ -127,7 +136,7 @@ describe("multi-artifact batches", () => {
   });
 
   test("archives committed records after a partial non-atomic failure", async () => {
-    const base = createMemoryArtifactStore();
+    const base = createMemoryArtifactStore({ synthetic: true });
     let creates = 0;
     const { createBatch: _createBatch, ...withoutBatch } = base;
     const store: ArtifactStore = {
@@ -138,7 +147,10 @@ describe("multi-artifact batches", () => {
         await base.create(record, events);
       },
     };
-    const service = createArtifactService({ registry, store });
+    const service = createArtifactService(
+      { synthetic: true },
+      { registry, store },
+    );
     const staged = await service.stageBatch("owner-1", {
       commitMode: "archive_on_failure",
       items: [item("worksheet"), item("report")],

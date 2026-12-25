@@ -5,6 +5,31 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"summary": "Require protected managed artifact operations and reserve the legacy lifecycle for synthetic fixtures.",
+					"symbols": [
+						"createArtifactService",
+						"createMemoryArtifactStore",
+						"createMemoryArtifactAssetStore",
+						"createDrizzleArtifactStore",
+						"createArtifactTools",
+						"createArtifactGeneratorRegistry",
+						"createArtifactRAGIndexCoordinator",
+						"artifactToRAGUploads",
+						"manifest"
+					],
+					"migration": {
+						"manual": true,
+						"instruction": "Review history offline and use managedArtifacts with Blob exact pins and a protected catalog. See README."
+					}
+				}
+			],
+			"date": "2026-12-24",
+			"version": "0.8.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Health files a response the client calls invalid as \"invalid\" again: the classifier's word boundaries had been written as backspace characters, so that pattern never matched and such failures counted as generic errors"
 				}

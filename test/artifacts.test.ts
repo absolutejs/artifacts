@@ -31,20 +31,23 @@ const encoder = new TextEncoder();
 const createFixture = () => {
   let id = 0;
   let publication = 0;
-  const store = createMemoryArtifactStore();
-  const service = createArtifactService({
-    clock: () => new Date("2026-07-14T12:00:00.000Z"),
-    idFactory: () => `artifact-${++id}`,
-    publisher: {
-      publish: async (artifact) => ({
-        id: `publication-${++publication}`,
-        url: `https://example.test/p/${artifact.id}`,
-      }),
-      unpublish: async () => undefined,
+  const store = createMemoryArtifactStore({ synthetic: true });
+  const service = createArtifactService(
+    { synthetic: true },
+    {
+      clock: () => new Date("2026-07-14T12:00:00.000Z"),
+      idFactory: () => `artifact-${++id}`,
+      publisher: {
+        publish: async (artifact) => ({
+          id: `publication-${++publication}`,
+          url: `https://example.test/p/${artifact.id}`,
+        }),
+        unpublish: async () => undefined,
+      },
+      registry,
+      store,
     },
-    registry,
-    store,
-  });
+  );
 
   return { service, store };
 };
@@ -144,11 +147,14 @@ describe("artifact lifecycle", () => {
         };
       },
     };
-    const service = createArtifactService({
-      assetStore,
-      registry: defineArtifactRegistry(standardArtifactDefinitions),
-      store: createMemoryArtifactStore(),
-    });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore,
+        registry: defineArtifactRegistry(standardArtifactDefinitions),
+        store: createMemoryArtifactStore({ synthetic: true }),
+      },
+    );
     const artifact = await service.create("owner-1", {
       content: { summary: "Quarterly results" },
       createdBy: "agent",
@@ -161,7 +167,11 @@ describe("artifact lifecycle", () => {
       name: "results.md",
       role: "primary",
     });
-    const uploads = await artifactToRAGUploads(attached, assetStore);
+    const uploads = await artifactToRAGUploads(
+      { synthetic: true },
+      attached,
+      assetStore,
+    );
 
     expect(attached.assets).toHaveLength(1);
     expect(
@@ -253,13 +263,16 @@ describe("artifact lifecycle", () => {
   });
 
   test("generates and commits a multi-file bundle as one revision", async () => {
-    const assetStore = createMemoryArtifactAssetStore();
-    const service = createArtifactService({
-      assetStore,
-      registry: defineArtifactRegistry(standardArtifactDefinitions),
-      store: createMemoryArtifactStore(),
-    });
-    const generators = createArtifactGeneratorRegistry([
+    const assetStore = createMemoryArtifactAssetStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore,
+        registry: defineArtifactRegistry(standardArtifactDefinitions),
+        store: createMemoryArtifactStore({ synthetic: true }),
+      },
+    );
+    const generators = createArtifactGeneratorRegistry({ synthetic: true }, [
       {
         generate: async () => ({
           assets: [
@@ -300,12 +313,15 @@ describe("artifact lifecycle", () => {
   });
 
   test("garbage collection retains historical references and deletes orphans", async () => {
-    const assetStore = createMemoryArtifactAssetStore();
-    const service = createArtifactService({
-      assetStore,
-      registry: defineArtifactRegistry(standardArtifactDefinitions),
-      store: createMemoryArtifactStore(),
-    });
+    const assetStore = createMemoryArtifactAssetStore({ synthetic: true });
+    const service = createArtifactService(
+      { synthetic: true },
+      {
+        assetStore,
+        registry: defineArtifactRegistry(standardArtifactDefinitions),
+        store: createMemoryArtifactStore({ synthetic: true }),
+      },
+    );
     const artifact = await service.createBundle("owner-1", {
       assets: [
         {
@@ -364,11 +380,14 @@ describe("artifact lifecycle", () => {
 
   test("provides AI-compatible lifecycle tools bound to an owner", async () => {
     const { service } = createFixture();
-    const tools = createArtifactTools({
-      createdBy: "agent",
-      ownerId: "owner-1",
-      service,
-    });
+    const tools = createArtifactTools(
+      { synthetic: true },
+      {
+        createdBy: "agent",
+        ownerId: "owner-1",
+        service,
+      },
+    );
     const created = await tools.artifact_create?.handler({
       content: { blocks: [], theme: "light" },
       kind: "page",
@@ -390,23 +409,26 @@ describe("artifact lifecycle", () => {
     });
     const removed: string[][] = [];
     const states: Array<{ documentIds?: string[]; status: string }> = [];
-    const coordinator = createArtifactRAGIndexCoordinator({
-      reader: { read: async () => new Uint8Array() },
-      service: {
-        getIndexingState: async () => ({
-          documentIds: ["same", "obsolete"],
-        }),
-        markIndexing: async (_ownerId, _artifactId, state) => {
-          states.push(state);
+    const coordinator = createArtifactRAGIndexCoordinator(
+      { synthetic: true },
+      {
+        reader: { read: async () => new Uint8Array() },
+        service: {
+          getIndexingState: async () => ({
+            documentIds: ["same", "obsolete"],
+          }),
+          markIndexing: async (_ownerId, _artifactId, state) => {
+            states.push(state);
+          },
+        },
+        target: {
+          index: async () => ({ documentIds: ["same", "new"] }),
+          remove: async (documentIds) => {
+            removed.push(documentIds);
+          },
         },
       },
-      target: {
-        index: async () => ({ documentIds: ["same", "new"] }),
-        remove: async (documentIds) => {
-          removed.push(documentIds);
-        },
-      },
-    });
+    );
 
     await coordinator.index(artifact);
 
@@ -440,25 +462,28 @@ describe("artifact lifecycle", () => {
       ],
     };
     const states: Array<{ documentIds?: string[]; status: string }> = [];
-    const coordinator = createArtifactRAGIndexCoordinator({
-      failureMode: "isolate_uploads",
-      reader: { read: async () => encoder.encode("bad") },
-      service: {
-        getIndexingState: async () => null,
-        markIndexing: async (_ownerId, _artifactId, state) => {
-          states.push(state);
+    const coordinator = createArtifactRAGIndexCoordinator(
+      { synthetic: true },
+      {
+        failureMode: "isolate_uploads",
+        reader: { read: async () => encoder.encode("bad") },
+        service: {
+          getIndexingState: async () => null,
+          markIndexing: async (_ownerId, _artifactId, state) => {
+            states.push(state);
+          },
         },
-      },
-      target: {
-        index: async ([upload]) => {
-          if (upload?.contentType === "application/broken") {
-            throw new Error("extract failed");
-          }
+        target: {
+          index: async ([upload]) => {
+            if (upload?.contentType === "application/broken") {
+              throw new Error("extract failed");
+            }
 
-          return { documentIds: ["structured-content"] };
+            return { documentIds: ["structured-content"] };
+          },
         },
       },
-    });
+    );
 
     await expect(coordinator.index(artifact)).rejects.toMatchObject({
       receipt: {
@@ -504,33 +529,36 @@ test("isolates reader failures, retains old chunks, and cleans them only after r
     error?: string;
   }> = [];
   const indexed: string[] = [];
-  const coordinator = createArtifactRAGIndexCoordinator({
-    failureMode: "isolate_uploads",
-    reader: {
-      read: async (asset) => {
-        if (broken && asset.id === "broken")
-          throw Error("PDF rendering failed");
-        return encoder.encode(asset.id);
+  const coordinator = createArtifactRAGIndexCoordinator(
+    { synthetic: true },
+    {
+      failureMode: "isolate_uploads",
+      reader: {
+        read: async (asset) => {
+          if (broken && asset.id === "broken")
+            throw Error("PDF rendering failed");
+          return encoder.encode(asset.id);
+        },
+      },
+      service: {
+        getIndexingState: async () => ({ documentIds: ids }),
+        markIndexing: async (_owner, _id, state) => {
+          states.push(state);
+          ids = state.documentIds ?? [];
+        },
+      },
+      target: {
+        index: async ([upload]) => {
+          if (!upload?.source) throw Error("Missing source");
+          indexed.push(upload.source);
+          return { documentIds: [upload.source] };
+        },
+        remove: async (obsolete) => {
+          removed.push(obsolete);
+        },
       },
     },
-    service: {
-      getIndexingState: async () => ({ documentIds: ids }),
-      markIndexing: async (_owner, _id, state) => {
-        states.push(state);
-        ids = state.documentIds ?? [];
-      },
-    },
-    target: {
-      index: async ([upload]) => {
-        if (!upload?.source) throw Error("Missing source");
-        indexed.push(upload.source);
-        return { documentIds: [upload.source] };
-      },
-      remove: async (obsolete) => {
-        removed.push(obsolete);
-      },
-    },
-  });
+  );
   await expect(coordinator.index(artifact)).rejects.toMatchObject({
     receipt: {
       status: "partial",
@@ -575,28 +603,31 @@ test("fail-fast reader failures never call the index target or delete the prior 
   });
   let calls = 0;
   const states: Array<{ documentIds?: string[]; status: string }> = [];
-  const coordinator = createArtifactRAGIndexCoordinator({
-    reader: {
-      read: async () => {
-        throw Error("Storage unavailable");
+  const coordinator = createArtifactRAGIndexCoordinator(
+    { synthetic: true },
+    {
+      reader: {
+        read: async () => {
+          throw Error("Storage unavailable");
+        },
+      },
+      service: {
+        getIndexingState: async () => ({ documentIds: ["old"] }),
+        markIndexing: async (_owner, _id, state) => {
+          states.push(state);
+        },
+      },
+      target: {
+        index: async () => {
+          calls++;
+          return { documentIds: [] };
+        },
+        remove: async () => {
+          throw Error("Must retain old index");
+        },
       },
     },
-    service: {
-      getIndexingState: async () => ({ documentIds: ["old"] }),
-      markIndexing: async (_owner, _id, state) => {
-        states.push(state);
-      },
-    },
-    target: {
-      index: async () => {
-        calls++;
-        return { documentIds: [] };
-      },
-      remove: async () => {
-        throw Error("Must retain old index");
-      },
-    },
-  });
+  );
   await expect(
     coordinator.index({
       ...created,

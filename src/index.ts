@@ -107,3 +107,10 @@ export {
   type DocumentRun,
 } from "./docx";
 export { documentBlocksFromText } from "./docx";
+export * from "./managed";
+export {
+  postgresArtifactCatalog,
+  artifactsDDL,
+  type Catalog,
+  type Codec,
+} from "./catalog";
