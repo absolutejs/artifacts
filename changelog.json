@@ -5,18 +5,28 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Ship offline artifacts diagnostics through the ./diagnostics export for Doctor 0.147.0 and later."
+				}
+			],
+			"date": "2026-12-29",
+			"version": "0.9.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
+					"migration": {
+						"instruction": "Review old catalogs offline, install Agency, Blob, Billing and Queue peers and follow the 0.9 README.",
+						"manual": true
+					},
 					"summary": "Require durable Agency execution, protected recovery and capped Billing runs for paid work.",
 					"symbols": [
 						"managedArtifacts",
 						"managedArtifactTools",
 						"ManagedArtifactOptions",
 						"Effect"
-					],
-					"migration": {
-						"manual": true,
-						"instruction": "Review old catalogs offline, install Agency, Blob, Billing and Queue peers and follow the 0.9 README."
-					}
+					]
 				}
 			],
 			"date": "2026-12-24",
@@ -26,6 +36,10 @@
 			"changes": [
 				{
 					"kind": "breaking",
+					"migration": {
+						"instruction": "Review history offline and use managedArtifacts with Blob exact pins and a protected catalog. See README.",
+						"manual": true
+					},
 					"summary": "Require protected managed artifact operations and reserve the legacy lifecycle for synthetic fixtures.",
 					"symbols": [
 						"createArtifactService",
@@ -37,11 +51,7 @@
 						"createArtifactRAGIndexCoordinator",
 						"artifactToRAGUploads",
 						"manifest"
-					],
-					"migration": {
-						"manual": true,
-						"instruction": "Review history offline and use managedArtifacts with Blob exact pins and a protected catalog. See README."
-					}
+					]
 				}
 			],
 			"date": "2026-12-24",
