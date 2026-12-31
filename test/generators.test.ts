@@ -99,7 +99,7 @@ describe("artifact generator batches and format validation", () => {
       },
     ]);
 
-    expect(
+    await expect(
       generators.generate(service, {
         createdBy: "agent",
         kind: "spreadsheet",
